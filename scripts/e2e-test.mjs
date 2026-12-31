@@ -781,6 +781,115 @@ async function main() {
     `count=${afterRestore?.count} badgeHost=${badgeGone} restore=${restoreRes}`);
   artCdp.close();
 
+  // ============ 整页翻译：只翻正文（docs 页面：header/nav/aside/footer 都要跳过） ============
+  const docsUrl = `http://127.0.0.1:${MOCK_PORT}/docs.html`;
+  await swCdp.eval(`chrome.storage.local.set({config: {...${JSON.stringify(config)}, pageScope: 'main'}})`);
+  await swCdp.send('Target.createTarget', { url: docsUrl });
+  const docsTarget = await waitFor(
+    async () => (await listTargets()).find((t) => t.type === 'page' && t.url.startsWith(docsUrl)),
+    { timeout: 8000, label: 'docs 页' },
+  );
+  if (!docsTarget) throw new Error('docs 页面没打开');
+  const docsCdp = await CDP.connect(docsTarget.webSocketDebuggerUrl);
+  await docsCdp.enableRuntime();
+
+  const docsReady = await waitFor(
+    async () => {
+      try {
+        const r = await swCdp.eval(`(async () => {
+          const tabs = await chrome.tabs.query({ url: '${docsUrl}' });
+          if (!tabs.length) return 'no-tab';
+          try {
+            const res = await chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateState' });
+            return JSON.stringify(res);
+          } catch (e) { return 'no-receiver'; }
+        })()`);
+        return r && r !== 'no-tab' && r !== 'no-receiver' ? r : null;
+      } catch {
+        return null;
+      }
+    },
+    { timeout: 10000, interval: 200, label: 'docs 页面脚本' },
+  );
+  if (!docsReady) throw new Error('docs 页面内容脚本没就绪');
+
+  const readDocs = `(() => {
+    const nodes = Array.from(document.querySelectorAll('[data-lt-page]'));
+    const h = document.getElementById('dh1');
+    const nx = h && h.nextElementSibling;
+    return {
+      count: nodes.length,
+      chromeCount: nodes.filter((n) => n.closest('header, nav, aside, footer')).length,
+      mainTexts: Array.from(document.querySelectorAll('#content [data-lt-page]')).map((n) => n.textContent),
+      h1Trans: nx && nx.hasAttribute('data-lt-page') ? nx.textContent : null,
+      badge: (() => {
+        const host = document.getElementById('llm-translator-page-host');
+        const t = host && host.shadowRoot ? host.shadowRoot.querySelector('.text') : null;
+        return t ? t.textContent : null;
+      })(),
+    };
+  })()`;
+
+  await swCdp.eval(`(async () => {
+    const tabs = await chrome.tabs.query({ url: '${docsUrl}' });
+    return chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateStart' });
+  })()`);
+  const docsDone = await waitFor(
+    async () => {
+      const st = await docsCdp.eval(readDocs);
+      return st && st.badge && /翻译完成/.test(st.badge) ? st : null;
+    },
+    { timeout: 15000, interval: 200, label: 'docs 正文翻译' },
+  );
+  check('只翻正文：只插入 4 个译文块（h1 + 3 段正文）', Boolean(docsDone) && docsDone.count === 4,
+    docsDone ? `count=${docsDone.count} badge=${docsDone.badge}` : '(超时)');
+  check('header/nav/aside/footer 一个译文都没有', Boolean(docsDone) && docsDone.chromeCount === 0,
+    docsDone ? `chromeCount=${docsDone.chromeCount}` : '');
+  check('正文段落和标题都翻到了',
+    Boolean(docsDone && docsDone.mainTexts.length === 4
+      && docsDone.h1Trans === '【译文】LangGraph overview'
+      && docsDone.mainTexts.some((t) => t.includes('LangGraph is a low-level orchestration framework'))
+      && docsDone.mainTexts.some((t) => t.includes('Before you start'))),
+    docsDone ? `h1=${JSON.stringify(docsDone.h1Trans)} mainN=${docsDone.mainTexts.length}` : '');
+
+  try {
+    const shot = await docsCdp.send('Page.captureScreenshot', { format: 'png' });
+    const shotPath = path.join(ROOT, 'docs', 'e2e-docs-screenshot.png');
+    fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+    console.log(`  只翻正文截图：${shotPath}`);
+  } catch (err) {
+    console.log(`  只翻正文截图失败：${err?.message || err}`);
+  }
+
+  // 切到「整个页面」模式：连导航/侧栏/页脚都要翻（验证设置项生效）
+  await swCdp.eval(`(async () => {
+    const tabs = await chrome.tabs.query({ url: '${docsUrl}' });
+    await chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateRestore' });
+  })()`);
+  await swCdp.eval(`chrome.storage.local.set({config: {...${JSON.stringify(config)}, pageScope: 'all'}})`);
+  await sleep(200);
+  await swCdp.eval(`(async () => {
+    const tabs = await chrome.tabs.query({ url: '${docsUrl}' });
+    return chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateStart' });
+  })()`);
+  const docsAll = await waitFor(
+    async () => {
+      const st = await docsCdp.eval(readDocs);
+      return st && st.badge && /翻译完成/.test(st.badge) && st.chromeCount > 0 ? st : null;
+    },
+    { timeout: 15000, interval: 200, label: '全部翻译' },
+  );
+  check('切「整个页面」模式后导航/侧栏/页脚也被翻译', Boolean(docsAll) && docsAll.chromeCount > 0 && docsAll.count > 4,
+    docsAll ? `count=${docsAll.count} chromeCount=${docsAll.chromeCount}` : '(超时)');
+
+  // 收尾：还原 + 配置回到默认 main
+  await swCdp.eval(`(async () => {
+    const tabs = await chrome.tabs.query({ url: '${docsUrl}' });
+    await chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateRestore' });
+  })()`);
+  await swCdp.eval(`chrome.storage.local.set({config: ${JSON.stringify(config)}})`);
+  docsCdp.close();
+
   // 12) 设置页：预填、保存、测试连接（走真实 sendMessage → service worker 链路）
   await swCdp.eval(`chrome.storage.local.set({config: ${JSON.stringify(config)}})`);
   const swUrl = new URL(swTarget.url);

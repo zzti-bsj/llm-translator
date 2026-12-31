@@ -18,6 +18,11 @@
   const SCAN_DEBOUNCE = 500;
   const KEEPALIVE_MS = 15000;
 
+  const CHROME_SELECTOR = 'nav, header, footer, aside, [role="navigation"], [role="complementary"], [role="banner"], [role="contentinfo"], [role="search"], [aria-hidden="true"]';
+
+  // 整页翻译「只翻正文」时，这些语义标签连同「链接密集的列表/目录」都不翻
+  const LINKY_SELECTOR = '[role="button"], [onclick]';
+
   const EXCLUDED_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION',
     'CODE', 'PRE', 'SVG', 'CANVAS', 'IFRAME', 'KBD', 'SAMP', 'BUTTON',
@@ -74,6 +79,8 @@
     active: false,
     targetLang: '中文（简体）',
     sourceLang: 'auto',
+    scope: 'main',      // 'main' 只翻正文 / 'all' 整个页面
+    root: null,         // 正文容器（main 模式下确定后缓存）
     port: null,
     observer: null,
     scanTimer: null,
@@ -103,6 +110,8 @@
     const tag = el.tagName;
     if (EXCLUDED_TAGS.has(tag)) return true;
     if (el.closest('[data-lt-page], [contenteditable="true"], #llm-translator-host, #llm-translator-page-host')) return true;
+    if (state.scope === 'main' && el.closest(CHROME_SELECTOR)) return true;
+    if (state.scope === 'main' && el.closest(LINKY_SELECTOR)) return true;
     // 隐藏元素（display:none 之类）不翻
     try {
       if (typeof el.checkVisibility === 'function') {
@@ -131,9 +140,70 @@
     return document.body;
   }
 
+  /** 链接密度高的块（导航项、目录、按钮式元素）在「只翻正文」模式跳过 */
+  function isLinky(el) {
+    try {
+      const textLen = (el.innerText || '').trim().length;
+      if (!textLen || textLen > 400) return false;
+      let linkLen = 0;
+      for (const a of el.querySelectorAll('a')) linkLen += (a.innerText || '').trim().length;
+      if (el.tagName === 'A') linkLen += textLen;
+      return linkLen / textLen >= 0.6;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 找正文容器：给 p/pre/li/td/h1-h6 这些文字块打分（字数 × (1-链接密度)），
+   * 把分加到它自己、父元素和祖父元素上，取最高分的那个。
+   * 找不到可信的（分太低/文字太少）就退回 document.body。
+   */
+  function pickContentRoot() {
+    const body = document.body;
+    if (!body) return null;
+    const skip = '#llm-translator-host, #llm-translator-page-host, [data-lt-page]';
+    const scores = new Map();
+    const bump = (el, value) => {
+      if (!el || el.nodeType !== 1) return;
+      if (el === body || el === document.documentElement) return;
+      if (el.closest(CHROME_SELECTOR) || el.closest(skip)) return;
+      scores.set(el, (scores.get(el) || 0) + value);
+    };
+
+    const blocks = body.querySelectorAll('p, pre, blockquote, li, td, dd, h1, h2, h3, h4, h5, h6');
+    for (const el of blocks) {
+      if (el.closest(CHROME_SELECTOR) || el.closest(skip)) continue;
+      const len = (el.innerText || '').trim().length;
+      if (len < 24) continue;
+      let linkLen = 0;
+      for (const a of el.querySelectorAll('a')) linkLen += (a.innerText || '').trim().length;
+      const density = Math.min(0.95, linkLen / Math.max(1, len));
+      const weight = len * (1 - density);
+      if (weight < 12) continue;
+      const parent = el.parentElement;
+      const grand = parent && parent.parentElement;
+      bump(el, weight * 0.4);
+      bump(parent, weight);
+      bump(grand, weight * 0.5);
+    }
+
+    let best = null;
+    let bestScore = 0;
+    for (const [el, score] of scores) {
+      if (!el.isConnected) continue;
+      if (score > bestScore) {
+        best = el;
+        bestScore = score;
+      }
+    }
+    if (!best || bestScore < 100) return body;
+    if ((best.innerText || '').trim().length < 200) return body;
+    return best;
+  }
+
   /** 扫描页面，返回还没翻过的段 [{key, text}] */
-  function collectSegments() {
-    const root = document.body;
+  function collectSegments(root) {
     if (!root) return [];
     const segments = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
@@ -160,6 +230,7 @@
       const raw = nodes.map((n) => n.nodeValue).join('');
       const text = normalizeText(raw);
       if (!isTranslatableText(text, state.targetLang)) continue;
+      if (state.scope === 'main' && isLinky(blockEl)) continue;
 
       // 同一段文字翻过一次了：直接复用译文，不再发请求
       if (state.cacheByText.has(text)) {
@@ -453,7 +524,12 @@
 
   function scan() {
     if (!state.active) return;
-    const segments = collectSegments();
+    if (state.scope === 'all') {
+      state.root = document.body;
+    } else if (!state.root || !state.root.isConnected) {
+      state.root = pickContentRoot();
+    }
+    const segments = collectSegments(state.root || document.body);
     if (segments.length) enqueue(segments);
     else {
       updateBadge();
@@ -496,6 +572,7 @@
     const cfg = res && res.config ? res.config : {};
     state.targetLang = cfg.targetLang || '中文（简体）';
     state.sourceLang = cfg.sourceLang || 'auto';
+    state.scope = cfg.pageScope === 'all' ? 'all' : 'main';
   }
 
   async function start() {
@@ -509,6 +586,7 @@
       /* 用默认配置 */
     }
     state.active = true;
+    state.root = null; // 每次开始都重新识别正文
     ensureBadge();
     updateBadge();
 
@@ -557,6 +635,7 @@
       state.port = null;
     }
     state.queue = [];
+    state.root = null;
     state.pendingRequests.clear();
     state.inFlight = 0;
 

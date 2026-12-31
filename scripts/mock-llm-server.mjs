@@ -52,6 +52,51 @@ const ARTICLE_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const DOCS_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Docs - main content detection test</title>
+<style>
+  body { margin: 0; padding: 16px; display: grid; grid-template-columns: 200px 1fr 180px; gap: 24px;
+         font: 15px/1.7 -apple-system, sans-serif; }
+  header { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center;
+           border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }
+  header a { margin-right: 12px; }
+  aside { font-size: 13px; }
+  aside ul { padding-left: 16px; }
+  footer { grid-column: 1 / -1; border-top: 1px solid #e5e7eb; padding-top: 8px; color: #6b7280; }
+  main { min-width: 0; }
+</style>
+</head>
+<body>
+  <header>
+    <strong>LangChain Docs</strong>
+    <nav><a href="#">Overview</a> <a href="#">Get started</a> <a href="#">Integrations</a></nav>
+  </header>
+  <aside id="sidebar">
+    <ul>
+      <li><a href="#">Overview</a></li>
+      <li><a href="#">Quickstart</a></li>
+      <li><a href="#">Changelog</a></li>
+      <li><a href="#">Capabilities</a></li>
+    </ul>
+  </aside>
+  <main id="content">
+    <h1 id="dh1">LangGraph overview</h1>
+    <p id="dp1">LangGraph is a low-level orchestration framework and runtime for long-running, stateful agents.</p>
+    <p id="dp2">LangGraph focuses on orchestration capabilities such as durable execution, streaming, and human-in-the-loop.</p>
+    <p id="dp3">Before you start, learn the building blocks agents use, especially models and tools.</p>
+  </main>
+  <aside id="toc">
+    <ul>
+      <li><a href="#">Install</a></li>
+      <li><a href="#">Capabilities</a></li>
+      <li><a href="#">See also</a></li>
+    </ul>
+  </aside>
+  <footer id="foot"><p>Copyright 2026 LangChain Inc. All rights reserved.</p></footer>
+</body>
+</html>`;
+
 function mockWordEntry(word) {
   return {
     word,
@@ -90,6 +135,12 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/docs.html') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(DOCS_HTML);
     return;
   }
 

@@ -79,6 +79,13 @@ test('validateConfig 报出缺失项', () => {
   assert.equal(good.ok, true);
 });
 
+test('pageScope：默认只翻正文，可选整个页面', () => {
+  assert.equal(DEFAULT_CONFIG.pageScope, 'main');
+  assert.equal(normalizeConfig({}).pageScope, 'main');
+  assert.equal(normalizeConfig({ pageScope: 'all' }).pageScope, 'all');
+  assert.equal(normalizeConfig({ pageScope: 'nonsense' }).pageScope, 'main');
+});
+
 test('configSummary 显示模型与未填 Key 状态', () => {
   assert.match(configSummary({ apiKey: '' }), /deepseek-flash · 中文（简体） · 未填 Key/);
   assert.doesNotMatch(configSummary({ apiKey: 'sk-x' }), /未填 Key/);

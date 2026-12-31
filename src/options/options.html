@@ -98,6 +98,15 @@
       </div>
 
       <div class="field">
+        <label for="pageScope">整页翻译范围</label>
+        <select id="pageScope">
+          <option value="main">只翻正文（自动识别）</option>
+          <option value="all">整个页面（含导航、侧栏、页脚）</option>
+        </select>
+        <div class="hint">「只翻正文」会按段落数量和文字量自动找出正文容器，跳过 header/nav/aside/footer、链接密集的目录和按钮文字。</div>
+      </div>
+
+      <div class="field">
         <label for="systemPrompt">系统提示词（{{targetLang}} 会被替换成目标语言）</label>
         <textarea id="systemPrompt" spellcheck="false"></textarea>
       </div>

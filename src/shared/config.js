@@ -45,6 +45,7 @@ export const DEFAULT_CONFIG = {
   ttsVoiceSource: '',
   ttsVoiceTarget: '',
   maxSelectionLength: 3000,
+  pageScope: 'main', // 'main' = 自动识别正文容器；'all' = 整个页面
 };
 
 export const MAX_TTS_RATE = 2;
@@ -88,6 +89,7 @@ export function normalizeConfig(raw = {}) {
     ttsVoiceSource: String(src.ttsVoiceSource || ''),
     ttsVoiceTarget: String(src.ttsVoiceTarget || ''),
     maxSelectionLength: clamp(src.maxSelectionLength, 100, 20000, DEFAULT_CONFIG.maxSelectionLength),
+    pageScope: src.pageScope === 'all' ? 'all' : 'main',
   };
 }
 

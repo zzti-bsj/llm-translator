@@ -23,6 +23,7 @@ const els = {
   autoTranslate: $('autoTranslate'),
   speakOnTranslate: $('speakOnTranslate'),
   maxSelectionLength: $('maxSelectionLength'),
+  pageScope: $('pageScope'),
   systemPrompt: $('systemPrompt'),
   ttsRate: $('ttsRate'),
   ttsRateValue: $('ttsRateValue'),
@@ -108,6 +109,7 @@ function fillForm(config) {
   els.autoTranslate.checked = cfg.autoTranslate;
   els.speakOnTranslate.checked = cfg.speakOnTranslate;
   els.maxSelectionLength.value = cfg.maxSelectionLength;
+  els.pageScope.value = cfg.pageScope;
   els.systemPrompt.value = cfg.systemPrompt;
   els.ttsRate.value = cfg.ttsRate;
   els.ttsRateValue.textContent = Number(cfg.ttsRate).toFixed(1);
@@ -129,6 +131,7 @@ function readForm() {
     autoTranslate: els.autoTranslate.checked,
     speakOnTranslate: els.speakOnTranslate.checked,
     maxSelectionLength: els.maxSelectionLength.value,
+    pageScope: els.pageScope.value,
     systemPrompt: els.systemPrompt.value,
     ttsRate: els.ttsRate.value,
     ttsVoiceSource: els.ttsVoiceSource.value,

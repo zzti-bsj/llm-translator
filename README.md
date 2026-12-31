@@ -4,7 +4,7 @@
 
 - 划词 → 出现「译」小气泡 → 点一下出结果（也可开启「选中即自动翻译」）
 - **查单词自动走词条卡**：音标（英/美）· 整词中文拟音 · 按词性分组的多条释义 · 末尾「音标怎么读」逐符号给出**中文近似 + 发音时嘴巴/牙齿/舌头的位置技巧**；面板里可一键切「整句」翻译
-- **整页翻译（中英对照）**：弹窗点「翻译本页」或右键 →「翻译整页（中英对照）」；英文原文保留，译文块插在每段下方；**滚动加载的新内容会自动补翻**；右下角浮标显示进度并可随时「还原原文」
+- **整页翻译（中英对照）**：弹窗点「翻译本页」或右键 →「翻译整页（中英对照）」；英文原文保留，译文块插在每段下方；**默认只翻正文**（自动识别正文容器，跳过 header/nav/aside/footer、链接密集的目录/侧栏和按钮文字，设置里可切「整个页面」）；**滚动加载的新内容会自动补翻**；右下角浮标显示进度并可随时「还原原文」
 - 右键 → 「翻译选中文字」/「朗读选中文字」
 - 结果面板：流式输出、**读原文 / 读译文**（浏览器语音）、复制、Esc 关闭
 - 设置页：服务商 / Base URL / 模型名 / API Key / 源语言 / 目标语言 / 提示词 / 温度 / TTS 音色语速，支持「测试连接」和「授权接口域名」
@@ -40,6 +40,7 @@ llm-translator/
 └── docs/e2e-screenshot.png       # 最近一次 e2e 的面板截图（整句）
     docs/e2e-word-screenshot.png  # 词条卡截图
     docs/e2e-page-screenshot.png  # 整页翻译截图
+    docs/e2e-docs-screenshot.png  # 「只翻正文」模式截图
 ```
 
 ## 安装（开发者模式加载）
@@ -85,13 +86,14 @@ llm-translator/
 | `ttsRate` | `1.0` | 0.5–2.0 |
 | `ttsVoiceSource` / `ttsVoiceTarget` | 空 | 留空 = 按语言自动挑系统音色 |
 | `maxSelectionLength` | `3000` | 超过就不弹气泡，避免误发长文本烧 token |
+| `pageScope` | `main` | 整页翻译范围：`main` 只翻正文（自动识别）／`all` 整个页面（含导航、侧栏、页脚） |
 
 ## 开发与验证
 
 ```bash
-npm test                 # 44 条单测（配置、提示词、SSE、错误文案、音标表、词条、整页过滤/分批/批量解析）
+npm test                 # 45 条单测（配置、提示词、SSE、错误文案、音标表、词条、整页过滤/分批/批量解析）
 npm run mock-llm         # 起本地假 LLM 服务 127.0.0.1:8787（可选）
-npm run e2e              # 真浏览器端到端自测（33 项检查，自动起 mock 服务 + 临时 profile）
+npm run e2e              # 真浏览器端到端自测（37 项检查，自动起 mock 服务 + 临时 profile）
 npm run icons            # 重新生成图标
 ```
 
@@ -107,6 +109,7 @@ npm run icons            # 重新生成图标
 - **别把 SW 休眠当连接出错**：端口断开有两种原因——请求真被打断（出错），或请求早已完成、SW 正常休眠。内容脚本用 `requestPending` 标志区分，只有「还在等结果」时才提示「连接中断」；收尾统一走 `finishRequest(port)`（停 ping + 断开端口）。另外等模型首字时每 15 秒往端口发一个 `{type:'ping'}` 给 SW 续命，避免思考型模型（首字 >30s）被中途掐断。
 - **UI 在 Shadow DOM 里**：宿主 `#llm-translator-host` 挂在 `<html>` 下，样式不会被网页污染。注意 `[hidden]` 必须显式写 `display: none !important`，否则会被 `.lt-panel{display:flex}` 覆盖。
 - **权限**：`host_permissions` 只预授权了 `https://api.deepseek.com/*`；其它域名走 `optional_host_permissions` + 设置页「授权接口域名」按钮（`chrome.permissions.request` 必须在用户点击手势里调用）。
+- **正文识别**（`pageScope: 'main'`，默认）：对 `p/pre/li/td/h1-h6` 打分（字数 × (1−链接密度)），把分加到自身(0.4)、父级(1)、祖父(0.5)，跳过 `nav/header/footer/aside/[role=navigation…]` 里的块；取最高分元素作为正文根（分数 <100 或正文不足 200 字时退回 `body`）。容器内再按块做链接密度过滤（≥60% 且 <400 字 → 视作导航/目录跳过）。
 - **整页翻译**（`src/content/page-translate.js` + `src/shared/pageText.js`）：`TreeWalker` 找文本节点 → **按最近块级祖先聚合成一段**（行内 `<a>/<strong>` 拆开的文字不会被翻碎）→ 过滤（纯数字、已目标语言、隐藏、`code/pre`、我们自己插的 `[data-lt-page]`）→ 同文本去重（`cacheByText`/`pendingByText`）→ 每批 ≤10 段/≤1000 字拼成 `{"0":"..."}` 给模型返回同 key JSON → 每批完成即插入译文块（`li/td` 插到元素内，其余插到兄弟位置）→ `MutationObserver` 500ms 防抖扫新增节点自动补翻。进度浮标是独立的 Shadow DOM 宿主 `#llm-translator-page-host`；请求期间每 15s ping 一次 SW 保活；端口断开自动重连并把丢掉的批次放回队列。
 - **词条模式**（`src/shared/wordEntry.js` + `phonetics.js`）：选中 1–3 个英文词、无句末标点 → 自动走词条；请求是**非流式** JSON（`stream:false`），模型返回 `{word, phonetic:{uk,us}, respell, respellTip, senses:[{pos,phonetic,meanings}]}`；**每个音标符号的中文近似 + 口型技巧来自本地 `IPA_TABLE`**（不让模型现编，保证稳定），符号表由 `describeSymbols()` 从英/美/各词性音标里提取去重；整句仍走原来的流式翻译，面板里 `switch-mode` 按钮可互切。
 
