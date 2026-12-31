@@ -75,13 +75,15 @@
       background: var(--lt-head-bg);
     }
     .lt-title { flex: 1; font-weight: 600; font-size: 13px; white-space: nowrap; }
-    .lt-actions { display: flex; gap: 2px; flex-shrink: 0; }
+    .lt-actions { display: flex; gap: 3px; flex-shrink: 0; align-items: center; }
     .lt-btn {
       border: 1px solid transparent; background: transparent; color: var(--lt-fg);
       border-radius: 7px; padding: 3px 7px; font-size: 12px; line-height: 1.4; cursor: pointer; white-space: nowrap;
       font-family: inherit;
     }
     .lt-btn:hover { background: var(--lt-hover); }
+    .lt-icon-btn { padding: 2px 4px; display: inline-flex; align-items: center; justify-content: center; }
+    .lt-ico { width: 20px; height: 20px; display: block; }
     .lt-btn[disabled] { opacity: .4; cursor: default; }
     .lt-src {
       padding: 8px 12px; font-size: 12px; color: var(--lt-muted);
@@ -216,8 +218,18 @@
         <div class="lt-head">
           <span class="lt-title">翻译</span>
           <div class="lt-actions">
-            <button class="lt-btn" type="button" data-act="speak-src" title="朗读原文（浏览器语音）">读原文</button>
-            <button class="lt-btn" type="button" data-act="speak-dst" title="朗读译文（浏览器语音）">读译文</button>
+            <button class="lt-btn lt-icon-btn" type="button" data-act="speak-src" title="读原文（浏览器语音）" aria-label="读原文">
+              <svg class="lt-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 9.5h3.6L12 5.5v13L6.6 14.5H3z" fill="currentColor"/>
+                <path d="M15.4 9.4a3.7 3.7 0 0 1 0 5.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <button class="lt-btn lt-icon-btn" type="button" data-act="speak-dst" title="读译文（浏览器语音）" aria-label="读译文">
+              <svg class="lt-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2.5 9.5h3L10.5 5.5v13L5.5 14.5h-3z" fill="currentColor"/>
+                <text x="12.2" y="17.6" font-size="12" font-weight="700" fill="currentColor" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">译</text>
+              </svg>
+            </button>
             <button class="lt-btn" type="button" data-act="switch-mode" title="换一种方式">整句</button>
             <button class="lt-btn" type="button" data-act="copy" title="复制结果">复制</button>
             <button class="lt-btn" type="button" data-act="close" title="关闭（Esc）">✕</button>
@@ -464,7 +476,11 @@
     panelBody.hidden = isWord;
     if (isWord) symTitle.hidden = true;
     panelTitle.textContent = isWord ? '词条' : '翻译';
-    if (speakSrcBtn) speakSrcBtn.textContent = isWord ? '读单词' : '读原文';
+    if (speakSrcBtn) {
+      const label = isWord ? '读单词' : '读原文';
+      speakSrcBtn.title = `${label}（浏览器语音）`;
+      speakSrcBtn.setAttribute('aria-label', label);
+    }
     if (speakDstBtn) speakDstBtn.hidden = isWord;
     if (switchBtn) switchBtn.textContent = isWord ? '整句' : '词条';
   }

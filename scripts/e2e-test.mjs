@@ -10,6 +10,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -243,12 +244,8 @@ function prepareExtension() {
 // 看门狗：整轮 e2e 最多 150 秒，卡住就退出（正常一轮约 25 秒）
 const watchdog = setTimeout(() => {
   console.error('e2e 超时（150s），强制退出');
-  try {
-    chromeProc?.kill('SIGKILL');
-  } catch {}
-  try {
-    mockProc?.kill('SIGKILL');
-  } catch {}
+  killTree(chromeProc);
+  killTree(mockProc);
   process.exit(2);
 }, 150000);
 watchdog.unref?.();
@@ -258,8 +255,48 @@ let chromeProc;
 let swCdp;
 let pageCdp;
 
+/** 杀整个进程组（Chrome 会派生子进程，只 kill 父进程会留下僵尸占着端口） */
+function killTree(child) {
+  if (!child || !child.pid) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** 端口有没有人在监听（用 net 连一下最可靠） */
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: '127.0.0.1', port });
+    const done = (v) => {
+      sock.destroy();
+      resolve(v);
+    };
+    sock.setTimeout(600);
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+  });
+}
+
 async function main() {
   prepareExtension();
+
+  // 0) 预检端口：上一次跑崩了留下的 Chrome/mock 会占着 9333/8787，
+  //    这会让后面的断言全乱（连到旧浏览器、看到上一轮的状态），所以先拦住。
+  const busyCdp = await portInUse(CDP_PORT);
+  const busyMock = await portInUse(MOCK_PORT);
+  if (busyCdp || busyMock) {
+    throw new Error(
+      `端口被占用（CDP ${CDP_PORT}:${busyCdp} / mock ${MOCK_PORT}:${busyMock}）—— 上一次跑的 Chrome/mock 没清掉，` +
+        `先执行：pkill -9 -f "Google Chrome for Testing"; pkill -9 -f mock-llm-server`,
+    );
+  }
 
   // 1) 假 LLM 服务
   mockProc = spawn(process.execPath, [path.join(ROOT, 'scripts', 'mock-llm-server.mjs'), String(MOCK_PORT)], {
@@ -290,7 +327,7 @@ async function main() {
     PAGE_URL,
   ];
   if (!process.env.HEADFUL) args.unshift('--headless=new');
-  chromeProc = spawn(chromeBin, args, { stdio: 'ignore' });
+  chromeProc = spawn(chromeBin, args, { stdio: 'ignore', detached: true });
 
   await waitFor(
     async () => {
@@ -441,6 +478,29 @@ async function main() {
   check('头部按钮可见（有尺寸、在面板内、与底色有对比）',
     btnInfo.width > 20 && btnInfo.height > 10 && btnInfo.inside && btnInfo.color !== btnInfo.bg,
     JSON.stringify(btnInfo));
+
+  const iconInfo = JSON.parse(
+    await pageCdp.eval(`(() => {
+      const sr = document.getElementById('llm-translator-host').shadowRoot;
+      const src = sr.querySelector('[data-act="speak-src"]');
+      const dst = sr.querySelector('[data-act="speak-dst"]');
+      const r = src.querySelector('svg') ? src.querySelector('svg').getBoundingClientRect() : null;
+      return JSON.stringify({
+        srcSvg: Boolean(src.querySelector('svg')),
+        dstSvg: Boolean(dst.querySelector('svg')),
+        srcLabel: src.getAttribute('aria-label'),
+        dstLabel: dst.getAttribute('aria-label'),
+        srcNoText: src.textContent.trim() === '',
+        dstNoText: dst.textContent.trim() === '',
+        svgW: r ? Math.round(r.width) : 0,
+        svgH: r ? Math.round(r.height) : 0,
+      });
+    })()`),
+  );
+  check('读原文/读译文是两个图标按钮（按钮无文字标签、带 aria-label 和 tooltip）',
+    iconInfo.srcSvg && iconInfo.dstSvg && iconInfo.srcNoText
+      && iconInfo.srcLabel === '读原文' && iconInfo.dstLabel === '读译文' && iconInfo.svgW >= 14 && iconInfo.svgH >= 14,
+    JSON.stringify(iconInfo));
 
   // 顺手截一张图，方便肉眼确认面板样式（docs/e2e-screenshot.png）
   try {
@@ -1148,13 +1208,15 @@ main()
       pageCdp?.close();
       swCdp?.close();
     } catch {}
-    try {
-      chromeProc?.kill('SIGTERM');
-    } catch {}
-    try {
-      mockProc?.kill('SIGTERM');
-    } catch {}
-    await sleep(300);
+    killTree(chromeProc);
+    killTree(mockProc);
+    // 等端口真的放掉再删 profile，否则下次跑会撞端口
+    for (let i = 0; i < 40; i++) {
+      const busy = (await portInUse(CDP_PORT)) || (await portInUse(MOCK_PORT));
+      if (!busy) break;
+      await sleep(100);
+    }
+    await sleep(200);
     try {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     } catch {}
