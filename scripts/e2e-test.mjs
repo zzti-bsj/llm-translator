@@ -123,6 +123,10 @@ class CDP {
         this.contexts = this.contexts.filter((c) => c.id !== msg.params.executionContextId);
       }
     };
+    ws.onclose = () => {
+      for (const { reject } of this.pending.values()) reject(new Error('CDP 连接已关闭'));
+      this.pending.clear();
+    };
   }
 
   /** 每次都取当前最新的默认上下文，避免页面导航后 contextId 失效 */
@@ -142,11 +146,27 @@ class CDP {
     return this.pickContext();
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 15000) {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP 调用超时：${method}`));
+        }
+      }, timeoutMs);
+      const done = (fn) => (value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
+      this.pending.set(id, { resolve: done(resolve), reject: done(reject) });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -219,6 +239,19 @@ function prepareExtension() {
 }
 
 /* ------------------------------ 主流程 ------------------------------ */
+
+// 看门狗：整轮 e2e 最多 150 秒，卡住就退出（正常一轮约 25 秒）
+const watchdog = setTimeout(() => {
+  console.error('e2e 超时（150s），强制退出');
+  try {
+    chromeProc?.kill('SIGKILL');
+  } catch {}
+  try {
+    mockProc?.kill('SIGKILL');
+  } catch {}
+  process.exit(2);
+}, 150000);
+watchdog.unref?.();
 
 let mockProc;
 let chromeProc;
@@ -694,6 +727,58 @@ async function main() {
     popCdp.close();
   }
   optCdp.close();
+
+  // 14) 回归：service worker 被回收后，已完成的词条卡不能变成「连接中断，请重试」
+  await swCdp.eval(`chrome.storage.local.set({config: ${JSON.stringify(config)}})`);
+  await sleep(150);
+  await pageCdp.eval(`(() => {
+    const p = document.getElementById('w1');
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+  await waitFor(
+    async () =>
+      pageCdp.eval(`(() => {
+        const host = document.getElementById('llm-translator-host');
+        const b = host && host.shadowRoot && host.shadowRoot.querySelector('.lt-bubble');
+        return Boolean(b && !b.hidden);
+      })()`),
+    { timeout: 3000, interval: 10 },
+  );
+  await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    host.shadowRoot.querySelector('.lt-bubble').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+  const cardBefore = await waitFor(
+    async () => {
+      const w = await pageCdp.eval(readWord);
+      return w && !w.wordBoxHidden && w.word === 'deliberate' && w.senses.length ? w : null;
+    },
+    { timeout: 8000, interval: 150 },
+  );
+
+  // 干掉 service worker（等价于 30 秒空闲被浏览器回收）
+  const browserInfo = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json();
+  const browserCdp = await CDP.connect(browserInfo.webSocketDebuggerUrl);
+  let killErr = '';
+  try {
+    await browserCdp.send('Target.closeTarget', { targetId: swTarget.id });
+  } catch (err) {
+    killErr = String(err?.message || err);
+  }
+  await sleep(1200);
+  const swAliveAfterKill = await swCdp.eval('1+1').then(() => true).catch(() => false);
+  const cardAfter = await pageCdp.eval(readWord);
+  check('SW 被回收后词条卡保持原样、不提示「连接中断」',
+    Boolean(cardBefore) && Boolean(cardAfter) && !cardAfter.wordBoxHidden && cardAfter.word === 'deliberate' && cardAfter.status !== '出错',
+    `before=${cardBefore?.status} after=${cardAfter?.status} word=${cardAfter?.word} swAlive=${swAliveAfterKill} killErr=${killErr}`);
+  browserCdp.close();
 }
 
 main()

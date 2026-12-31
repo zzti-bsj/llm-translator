@@ -85,7 +85,7 @@ llm-translator/
 ```bash
 npm test                 # 32 条单测（配置归一化、提示词组装、SSE 解析、错误文案、音标表、词条解析、词/句判断）
 npm run mock-llm         # 起本地假 LLM 服务 127.0.0.1:8787（可选）
-npm run e2e              # 真浏览器端到端自测（21 项检查，自动起 mock 服务 + 临时 profile）
+npm run e2e              # 真浏览器端到端自测（22 项检查，自动起 mock 服务 + 临时 profile）
 npm run icons            # 重新生成图标
 ```
 
@@ -98,6 +98,7 @@ npm run icons            # 重新生成图标
 - **fetch 只在 service worker 里发**：内容脚本发跨域请求会受页面 CORS 限制；SW 有 `host_permissions` 就不受限制。
 - **流式走 Port**：内容脚本 `chrome.runtime.connect({name:'llm-translate'})`，SW 边读 SSE 边 `port.postMessage({type:'chunk'})`；内容脚本关面板 → `port.disconnect()` → SW `AbortController.abort()`，不浪费 token。
 - **状态全在 storage**：MV3 的 service worker 30 秒空闲会被回收，不要在内存里存配置。内容脚本用 `chrome.storage.onChanged` 实时跟随设置页修改。
+- **别把 SW 休眠当连接出错**：端口断开有两种原因——请求真被打断（出错），或请求早已完成、SW 正常休眠。内容脚本用 `requestPending` 标志区分，只有「还在等结果」时才提示「连接中断」；收尾统一走 `finishRequest(port)`（停 ping + 断开端口）。另外等模型首字时每 15 秒往端口发一个 `{type:'ping'}` 给 SW 续命，避免思考型模型（首字 >30s）被中途掐断。
 - **UI 在 Shadow DOM 里**：宿主 `#llm-translator-host` 挂在 `<html>` 下，样式不会被网页污染。注意 `[hidden]` 必须显式写 `display: none !important`，否则会被 `.lt-panel{display:flex}` 覆盖。
 - **权限**：`host_permissions` 只预授权了 `https://api.deepseek.com/*`；其它域名走 `optional_host_permissions` + 设置页「授权接口域名」按钮（`chrome.permissions.request` 必须在用户点击手势里调用）。
 - **词条模式**（`src/shared/wordEntry.js` + `phonetics.js`）：选中 1–3 个英文词、无句末标点 → 自动走词条；请求是**非流式** JSON（`stream:false`），模型返回 `{word, phonetic:{uk,us}, respell, respellTip, senses:[{pos,phonetic,meanings}]}`；**每个音标符号的中文近似 + 口型技巧来自本地 `IPA_TABLE`**（不让模型现编，保证稳定），符号表由 `describeSymbols()` 从英/美/各词性音标里提取去重；整句仍走原来的流式翻译，面板里 `switch-mode` 按钮可互切。

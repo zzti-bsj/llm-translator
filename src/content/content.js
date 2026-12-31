@@ -163,6 +163,8 @@
   let lastRect = null;
   let lastSelectionText = '';
   let currentPort = null;
+  let requestPending = false; // 是否正在等这次请求的结果（等结果时才把断线当错误）
+  let keepAliveTimer = null;  // 长时间等首字时，给 service worker 续命用
   let currentText = '';
   let currentTranslation = '';
   let lastAutoTranslatedText = '';
@@ -439,6 +441,8 @@
   }
 
   function closePanel() {
+    requestPending = false;
+    stopKeepAlive();
     if (currentPort) {
       const port = currentPort;
       currentPort = null;
@@ -530,7 +534,8 @@
       symbolsBox.appendChild(row);
     }
 
-    setStatus('完成');
+    panelBody.classList.remove('lt-streaming');
+    panelStatus.textContent = '完成';
     placePanel(panelAnchor);
     if (config.speakOnTranslate) speakSource();
   }
@@ -553,11 +558,25 @@
       return;
     }
     currentPort = port;
+    requestPending = true;
+
+    // MV3 的 service worker 空闲 30 秒会被回收。等模型首字时（比如思考型模型）
+    // 每 15 秒给 SW 发个 ping，避免请求被中途掐断。
+    stopKeepAlive();
+    keepAliveTimer = setInterval(() => {
+      if (currentPort !== port) return;
+      try {
+        port.postMessage({ type: 'ping' });
+      } catch {
+        /* 端口已断，onDisconnect 会处理 */
+      }
+    }, 15000);
 
     port.onMessage.addListener((msg) => {
       if (currentPort !== port) return;
       if (msg?.type === 'word') {
         renderWordEntry(msg);
+        finishRequest(port);
       } else if (msg?.type === 'chunk') {
         if (currentMode !== 'sentence') {
           layoutFor('sentence');
@@ -575,16 +594,30 @@
         else setStatus('完成');
         placePanel(panelAnchor);
         if (config.speakOnTranslate) speakTarget();
+        finishRequest(port);
       } else if (msg?.type === 'error') {
         showError(msg.message || '翻译失败');
+        finishRequest(port);
       }
     });
 
     port.onDisconnect.addListener(() => {
       if (currentPort !== port) return;
       currentPort = null;
-      if (panel && !panel.hidden && panelBody.classList.contains('lt-streaming')) {
-        showError('连接中断，请重试');
+      stopKeepAlive();
+      // 只有「还在等结果」时才算出错；请求已完成、SW 正常休眠导致的断开不算错
+      if (requestPending) {
+        requestPending = false;
+        if (panel && !panel.hidden) {
+          let msg = '连接中断，请重试';
+          try {
+            // 扩展被重载/更新时旧页面里的内容脚本会失去 runtime，提示更准确
+            if (!chrome.runtime?.id) msg = '扩展已更新或重新加载，请刷新当前页面';
+          } catch {
+            msg = '扩展已更新或重新加载，请刷新当前页面';
+          }
+          showError(msg);
+        }
       }
     });
 
@@ -595,6 +628,25 @@
       targetLang: config.targetLang,
       sourceLang: config.sourceLang || 'auto',
     });
+  }
+
+  /** 请求拿到最终结果（或出错）后收尾：停 ping、断开端口 */
+  function finishRequest(port) {
+    requestPending = false;
+    stopKeepAlive();
+    if (currentPort === port) currentPort = null;
+    try {
+      port.disconnect();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function stopKeepAlive() {
+    if (keepAliveTimer) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
   }
 
   function showError(message) {
