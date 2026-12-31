@@ -26,6 +26,32 @@ const TEST_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const ARTICLE_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Article - page translate test</title>
+<style>
+  body { font: 17px/1.8 -apple-system, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+  <article>
+    <h1 id="t1">How Language Models Understand Text</h1>
+    <p id="a1">Large language models read the <a href="#">whole sentence</a> at <strong>once</strong>.</p>
+    <p id="a2">翻译测试：这一段已经是中文，应该被跳过。</p>
+    <p id="a3">The quick brown fox jumps over the lazy dog.</p>
+    <p id="a4">The quick brown fox jumps over the lazy dog.</p>
+    <pre><code>const shouldNotBeTranslated = true;</code></pre>
+    <div class="hidden">Hidden text must never be translated.</div>
+    <ul>
+      <li id="l1">First item in the list</li>
+      <li id="l2">Second item in the list</li>
+    </ul>
+    <p id="dynHolder">Placeholder paragraph for dynamic content.</p>
+  </article>
+</body>
+</html>`;
+
 function mockWordEntry(word) {
   return {
     word,
@@ -67,6 +93,12 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/article.html') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(ARTICLE_HTML);
+    return;
+  }
+
   if (req.method === 'GET' && (url.pathname === '/test.html' || url.pathname === '/')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(TEST_HTML);
@@ -100,7 +132,21 @@ const server = http.createServer(async (req, res) => {
     if (!body.stream) {
       // 探测请求回 pong；词条模式（系统提示词要求 JSON 词典）回词条 JSON
       const sysText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
-      const content = /词典|JSON/.test(sysText) ? JSON.stringify(mockWordEntry(userText.trim())) : 'pong';
+      let content = 'pong';
+      if (/网页翻译引擎|段落编号/.test(sysText)) {
+        // 整页翻译：回 {"0":"【译文】...","1":...}
+        let input = {};
+        try {
+          input = JSON.parse(userText);
+        } catch {
+          input = {};
+        }
+        const out = {};
+        for (const [k, v] of Object.entries(input)) out[k] = '【译文】' + String(v);
+        content = JSON.stringify(out);
+      } else if (/词典|JSON/.test(sysText)) {
+        content = JSON.stringify(mockWordEntry(userText.trim()));
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({

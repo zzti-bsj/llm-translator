@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LLM 翻译助手",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "划词即译、右键翻译、朗读发音；LLM 可配置，默认 DeepSeek。",
   "minimum_chrome_version": "116",
   "icons": {
@@ -31,7 +31,7 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["src/content/content.js"],
+      "js": ["src/content/content.js", "src/content/page-translate.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

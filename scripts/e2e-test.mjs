@@ -654,6 +654,133 @@ async function main() {
     return true;
   })()`);
 
+  // ============ 整页翻译（中英对照 + 滚动动态内容自动补翻） ============
+  const articleUrl = `http://127.0.0.1:${MOCK_PORT}/article.html`;
+  await swCdp.send('Target.createTarget', { url: articleUrl });
+  const articleTarget = await waitFor(
+    async () => (await listTargets()).find((t) => t.type === 'page' && t.url.startsWith(articleUrl)),
+    { timeout: 8000, label: '文章页' },
+  );
+  if (!articleTarget) throw new Error('文章页没打开');
+  const artCdp = await CDP.connect(articleTarget.webSocketDebuggerUrl);
+  await artCdp.enableRuntime();
+
+  // 等页面里的内容脚本可以回应
+  const pageReady = await waitFor(
+    async () => {
+      try {
+        const r = await swCdp.eval(`(async () => {
+          const tabs = await chrome.tabs.query({ url: '${articleUrl}' });
+          if (!tabs.length) return 'no-tab';
+          try {
+            const res = await chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateState' });
+            return JSON.stringify(res);
+          } catch (e) { return 'no-receiver'; }
+        })()`);
+        return r && r !== 'no-tab' && r !== 'no-receiver' ? r : null;
+      } catch {
+        return null;
+      }
+    },
+    { timeout: 10000, interval: 200, label: '页面脚本就绪' },
+  );
+  check('整页翻译脚本在页面里就绪', Boolean(pageReady), pageReady || '(超时)');
+
+  const startRes = await swCdp.eval(`(async () => {
+    const tabs = await chrome.tabs.query({ url: '${articleUrl}' });
+    const res = await chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateStart' });
+    return JSON.stringify(res);
+  })()`);
+  check('点「翻译本页」返回统计', /"ok":true/.test(startRes) && /"total":7/.test(startRes), startRes);
+
+  const readPage = `(() => {
+    const nodes = Array.from(document.querySelectorAll('[data-lt-page]'));
+    const out = { count: nodes.length, texts: nodes.map((n) => n.textContent), after: {} };
+    for (const id of ['t1', 'a1', 'a2', 'a3', 'a4', 'l1', 'l2', 'dynHolder', 'dyn1']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      const next = el.nextElementSibling;
+      let t = null;
+      if (next && next.hasAttribute('data-lt-page')) t = next.textContent;
+      else {
+        const inner = el.querySelector('[data-lt-page]');
+        if (inner) t = inner.textContent;
+      }
+      out.after[id] = t;
+    }
+    out.originalStillThere = document.body.innerText.includes('How Language Models Understand Text');
+    out.hiddenTranslated = Boolean(document.querySelector('.hidden + [data-lt-page]'));
+    out.preTranslated = Boolean(document.querySelector('pre + [data-lt-page], pre [data-lt-page]'));
+    const h = document.getElementById('llm-translator-page-host');
+    const t = h && h.shadowRoot ? h.shadowRoot.querySelector('.text') : null;
+    out.badge = t ? t.textContent : null;
+    return out;
+  })()`;
+
+  const pageDone = await waitFor(
+    async () => {
+      const st = await artCdp.eval(readPage);
+      return st && st.count >= 7 && st.badge && /翻译完成/.test(st.badge) ? st : null;
+    },
+    { timeout: 15000, interval: 200, label: '整页译文' },
+  );
+  check('整页翻译插入 7 个译文块（h1/3p/2li/1p）', Boolean(pageDone) && pageDone.count === 7,
+    pageDone ? `count=${pageDone.count} badge=${pageDone.badge}` : '(超时)');
+  check('原文保留（中英对照，不替换）', Boolean(pageDone && pageDone.originalStillThere));
+  check('行内标签聚合：p 里 <a>/<strong> 拆开的文字按一整句翻',
+    Boolean(pageDone && pageDone.after.a1 === '【译文】Large language models read the whole sentence at once.'),
+    pageDone?.after?.a1);
+  check('已是中文的段落被跳过', Boolean(pageDone && pageDone.after.a2 === null), `a2=${JSON.stringify(pageDone?.after?.a2)}`);
+  check('重复段落复用译文（同一句只翻一次也都有译文）',
+    Boolean(pageDone && pageDone.after.a3 === pageDone.after.a4 && pageDone.after.a3),
+    `a3=${JSON.stringify(pageDone?.after?.a3)} a4=${JSON.stringify(pageDone?.after?.a4)}`);
+  check('列表项译文插在 li 内部（不破坏列表结构）',
+    Boolean(pageDone && pageDone.after.l1 === '【译文】First item in the list' && pageDone.after.l2 === '【译文】Second item in the list'),
+    `l1=${JSON.stringify(pageDone?.after?.l1)}`);
+  check('code/pre 与隐藏元素不翻译',
+    Boolean(pageDone && pageDone.preTranslated === false && pageDone.hiddenTranslated === false),
+    `pre=${pageDone?.preTranslated} hidden=${pageDone?.hiddenTranslated}`);
+
+  try {
+    const shot = await artCdp.send('Page.captureScreenshot', { format: 'png' });
+    const shotPath = path.join(ROOT, 'docs', 'e2e-page-screenshot.png');
+    fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+    console.log(`  整页翻译截图：${shotPath}`);
+  } catch (err) {
+    console.log(`  整页翻译截图失败：${err?.message || err}`);
+  }
+
+  // 模拟「往下滚动后新加载出来的内容」：自动补翻，不用再点
+  await artCdp.eval(`(() => {
+    const p = document.createElement('p');
+    p.id = 'dyn1';
+    p.textContent = 'This paragraph was loaded after scrolling down the page.';
+    document.getElementById('dynHolder').after(p);
+    return true;
+  })()`);
+  const dynDone = await waitFor(
+    async () => {
+      const st = await artCdp.eval(readPage);
+      return st && st.after.dyn1 && st.count >= 8 ? st : null;
+    },
+    { timeout: 10000, interval: 200, label: '动态内容' },
+  );
+  check('滚动新加载的内容自动补翻', Boolean(dynDone),
+    dynDone ? `count=${dynDone.count} dyn1=${JSON.stringify(dynDone.after.dyn1)} badge=${dynDone.badge}` : '(超时)');
+
+  // 还原
+  const restoreRes = await swCdp.eval(`(async () => {
+    const tabs = await chrome.tabs.query({ url: '${articleUrl}' });
+    const res = await chrome.tabs.sendMessage(tabs[0].id, { action: 'pageTranslateRestore' });
+    return JSON.stringify(res);
+  })()`);
+  const afterRestore = await artCdp.eval(readPage);
+  const badgeGone = await artCdp.eval(`Boolean(document.getElementById('llm-translator-page-host'))`);
+  check('「还原原文」清掉所有译文块和浮标',
+    Boolean(afterRestore && afterRestore.count === 0 && afterRestore.originalStillThere && badgeGone === false),
+    `count=${afterRestore?.count} badgeHost=${badgeGone} restore=${restoreRes}`);
+  artCdp.close();
+
   // 12) 设置页：预填、保存、测试连接（走真实 sendMessage → service worker 链路）
   await swCdp.eval(`chrome.storage.local.set({config: ${JSON.stringify(config)}})`);
   const swUrl = new URL(swTarget.url);
