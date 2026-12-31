@@ -25,6 +25,7 @@ const argOf = (name, def = '') => {
 };
 
 const branch = argOf('--branch', execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim());
+const fresh = args.includes('--fresh'); // 忽略远端历史，从空父提交重放整条链（清掉重复历史用）
 
 function git(cmdArgs, opts = {}) {
   return execFileSync('git', cmdArgs, { maxBuffer: 64 * 1024 * 1024, ...opts });
@@ -136,15 +137,32 @@ async function main() {
   }
 
   const localHead = git(['rev-parse', branch], { encoding: 'utf8' }).trim();
-  if (remoteHead === localHead) {
+  if (remoteHead === localHead && !fresh) {
     console.log('远端已经和本地一致，不用推');
     return;
   }
 
+  // API 重建的 commit sha 和本地不同，但 tree 相同 —— 用 tree 对齐「远端已经推到哪一个本地提交」，
+  // 只推它之后的提交（不然每推一次把整条历史重放一遍，远端会堆出重复提交）。
+  let baseIndex = -1;
+  if (remoteHead && !fresh) {
+    const remoteCommit = await api('GET', `/repos/${repo}/git/commits/${remoteHead}`);
+    for (let i = commits.length - 1; i >= 0; i--) {
+      const treeSha = git(['rev-parse', `${commits[i]}^{tree}`], { encoding: 'utf8' }).trim();
+      if (treeSha === remoteCommit.tree.sha) {
+        baseIndex = i;
+        break;
+      }
+    }
+  }
+  const toPush = baseIndex >= 0 ? commits.slice(baseIndex + 1) : commits;
+  let parent = baseIndex >= 0 ? remoteHead : null;
+  if (baseIndex >= 0) console.log(`远端已推到本地第 ${baseIndex + 1} 个提交，只推后面 ${toPush.length} 个`);
+  else console.log(`将重放全部 ${toPush.length} 个提交${fresh ? '（--fresh：忽略远端历史）' : ''}`);
+
   const blobCache = new Map(); // 本地 blob sha → 远端 blob sha
-  let parent = remoteHead;
-  for (let i = 0; i < commits.length; i++) {
-    const commit = commits[i];
+  for (let i = 0; i < toPush.length; i++) {
+    const commit = toPush[i];
     const entries = lsTree(commit);
     const tree = [];
     for (const e of entries) {
@@ -171,7 +189,7 @@ async function main() {
       committer: meta.committer,
     });
     parent = createdCommit.sha;
-    console.log(`  [${i + 1}/${commits.length}] ${commit.slice(0, 7)} → ${parent.slice(0, 7)}  ${meta.message.split('\n')[0].slice(0, 60)}`);
+    console.log(`  [${i + 1}/${toPush.length}] ${commit.slice(0, 7)} → ${parent.slice(0, 7)}  ${meta.message.split('\n')[0].slice(0, 60)}`);
   }
 
   if (refExists) {
