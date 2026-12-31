@@ -85,6 +85,24 @@ const DOCS_HTML = `<!doctype html>
     <p id="dp1">LangGraph is a low-level orchestration framework and runtime for long-running, stateful agents.</p>
     <p id="dp2">LangGraph focuses on orchestration capabilities such as durable execution, streaming, and human-in-the-loop.</p>
     <p id="dp3">Before you start, learn the building blocks agents use, especially models and tools.</p>
+    <pre><code id="dcode">from langgraph.graph import StateGraph, MessagesState, START, END
+from langgraph.checkpoint.memory import InMemorySaver
+
+def call_model(state: MessagesState):
+    response = model.invoke(state["messages"])
+    return {"messages": [response]}
+
+def should_continue(state: MessagesState):
+    last = state["messages"][-1]
+    if getattr(last, "tool_calls", None):
+        return "tools"
+    return END
+
+builder = StateGraph(MessagesState)
+builder.add_node("call_model", call_model)
+builder.add_edge(START, "call_model")
+builder.add_conditional_edges("call_model", should_continue, ["tools", END])
+graph = builder.compile(checkpointer=InMemorySaver())</code></pre>
   </main>
   <aside id="toc">
     <ul>

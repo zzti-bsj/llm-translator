@@ -109,7 +109,7 @@
     .lt-phon { font-size: 12.5px; color: var(--lt-muted); font-family: ui-monospace, Menlo, monospace; }
     .lt-phon b { font-weight: 600; color: var(--lt-muted); margin-right: 2px; }
     /* 中文拟音只是辅助，弱化：更小、更浅、字重不变 */
-    .lt-respell { margin-top: 2px; font-size: 11.5px; line-height: 1.5; color: var(--lt-muted); opacity: .62; font-weight: 400; }
+    .lt-respell { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--lt-muted); opacity: .42; font-weight: 400; }
     .lt-senses { margin: 8px 0 2px; }
     .lt-sense { display: flex; gap: 6px; margin-bottom: 4px; font-size: 13.5px; line-height: 1.55; }
     .lt-pos { flex-shrink: 0; font-style: italic; color: var(--lt-muted); min-width: 38px; }

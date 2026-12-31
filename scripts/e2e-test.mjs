@@ -820,6 +820,7 @@ async function main() {
     return {
       count: nodes.length,
       chromeCount: nodes.filter((n) => n.closest('header, nav, aside, footer')).length,
+      codeCount: nodes.filter((n) => n.closest('pre, code')).length + document.querySelectorAll('pre + [data-lt-page], pre + div[data-lt-page]').length,
       mainTexts: Array.from(document.querySelectorAll('#content [data-lt-page]')).map((n) => n.textContent),
       h1Trans: nx && nx.hasAttribute('data-lt-page') ? nx.textContent : null,
       badge: (() => {
@@ -845,6 +846,10 @@ async function main() {
     docsDone ? `count=${docsDone.count} badge=${docsDone.badge}` : '(超时)');
   check('header/nav/aside/footer 一个译文都没有', Boolean(docsDone) && docsDone.chromeCount === 0,
     docsDone ? `chromeCount=${docsDone.chromeCount}` : '');
+  check('大段代码块不会被当成正文（选错容器）也不会被翻译',
+    Boolean(docsDone && docsDone.codeCount === 0 && docsDone.count === 4),
+    docsDone ? `codeCount=${docsDone.codeCount} count=${docsDone.count}` : '');
+
   check('正文段落和标题都翻到了',
     Boolean(docsDone && docsDone.mainTexts.length === 4
       && docsDone.h1Trans === '【译文】LangGraph overview'

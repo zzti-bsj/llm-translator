@@ -110,6 +110,8 @@
     const tag = el.tagName;
     if (EXCLUDED_TAGS.has(tag)) return true;
     if (el.closest('[data-lt-page], [contenteditable="true"], #llm-translator-host, #llm-translator-page-host')) return true;
+    // code/pre 之类里面的所有文字都不翻（包括 <pre> 里嵌套的 div/span）
+    if (el.closest('pre, code, svg, canvas, textarea, iframe, button, select, kbd, samp, math')) return true;
     if (state.scope === 'main' && el.closest(CHROME_SELECTOR)) return true;
     if (state.scope === 'main' && el.closest(LINKY_SELECTOR)) return true;
     // 隐藏元素（display:none 之类）不翻
@@ -154,52 +156,80 @@
     }
   }
 
+  const BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, td, dd, blockquote';
+  const CONTAINER_SELECTOR = 'main, article, [role="main"], section, div, td';
+  const GOOD_HINT = /(content|article|post|markdown|mdx|prose|entry|main|doc|readme|body|text)/i;
+  const BAD_HINT = /(sidebar|side-bar|navbar|menu|toc|footer|header|breadcrumb|comment|related|advert|promo|cookie|banner)/i;
+  const CODE_AREA = 'pre, code, svg, canvas, textarea, iframe, button, select, [contenteditable="true"]';
+
+  function isInOurOwnArea(el) {
+    return Boolean(el.closest('#llm-translator-host, #llm-translator-page-host, [data-lt-page]'));
+  }
+
   /**
-   * 找正文容器：给 p/pre/li/td/h1-h6 这些文字块打分（字数 × (1-链接密度)），
-   * 把分加到它自己、父元素和祖父元素上，取最高分的那个。
-   * 找不到可信的（分太低/文字太少）就退回 document.body。
+   * 找正文容器：不是「一层层往上加分」（那样一个 700 字的代码块或一个紧凑列表就能赢），
+   * 而是给每个容器直接算「它盖住的、值得翻的文字量 ×（1 − 链接占比）× 语义权重」，
+   * 再在同一梯队里挑最内层（文字最少）的那个，避免把侧栏也包进去的大壳子。
    */
   function pickContentRoot() {
     const body = document.body;
     if (!body) return null;
-    const skip = '#llm-translator-host, #llm-translator-page-host, [data-lt-page]';
-    const scores = new Map();
-    const bump = (el, value) => {
-      if (!el || el.nodeType !== 1) return;
-      if (el === body || el === document.documentElement) return;
-      if (el.closest(CHROME_SELECTOR) || el.closest(skip)) return;
-      scores.set(el, (scores.get(el) || 0) + value);
-    };
 
-    const blocks = body.querySelectorAll('p, pre, blockquote, li, td, dd, h1, h2, h3, h4, h5, h6');
-    for (const el of blocks) {
-      if (el.closest(CHROME_SELECTOR) || el.closest(skip)) continue;
+    // 值得翻的文字块：段落/标题/列表项/表格单元/引用；排除代码区、链接块、隐藏区
+    const blocks = new Map();
+    for (const el of body.querySelectorAll(BLOCK_SELECTOR)) {
+      if (isInOurOwnArea(el)) continue;
+      if (el.closest(CHROME_SELECTOR)) continue;
+      if (el.closest(CODE_AREA)) continue;
       const len = (el.innerText || '').trim().length;
       if (len < 24) continue;
       let linkLen = 0;
       for (const a of el.querySelectorAll('a')) linkLen += (a.innerText || '').trim().length;
-      const density = Math.min(0.95, linkLen / Math.max(1, len));
-      const weight = len * (1 - density);
-      if (weight < 12) continue;
-      const parent = el.parentElement;
-      const grand = parent && parent.parentElement;
-      bump(el, weight * 0.4);
-      bump(parent, weight);
-      bump(grand, weight * 0.5);
+      if (el.tagName === 'A') linkLen += len;
+      if (linkLen / len >= 0.6) continue;
+      blocks.set(el, len);
+    }
+    if (!blocks.size) return body;
+
+    const scored = [];
+    for (const el of body.querySelectorAll(CONTAINER_SELECTOR)) {
+      if (isInOurOwnArea(el) || el.closest(CODE_AREA)) continue;
+      if (el.closest(CHROME_SELECTOR)) continue;
+
+      let para = 0;
+      let count = 0;
+      for (const child of el.querySelectorAll(BLOCK_SELECTOR)) {
+        const len = blocks.get(child);
+        if (len === undefined) continue;
+        para += len;
+        count += 1;
+      }
+      if (count === 0 || para < 120) continue;
+
+      const totalText = Math.max(1, (el.innerText || '').trim().length);
+      let linkLen = 0;
+      for (const a of el.querySelectorAll('a')) linkLen += (a.innerText || '').trim().length;
+      const density = Math.min(1, linkLen / totalText);
+      let score = para * (1 - density);
+
+      const hint = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+      if (el.tagName === 'MAIN' || el.tagName === 'ARTICLE' || el.getAttribute('role') === 'main') score *= 1.6;
+      else if (GOOD_HINT.test(hint)) score *= 1.4;
+      if (BAD_HINT.test(hint)) score *= 0.2;
+
+      scored.push({ el, score, textLen: totalText });
     }
 
-    let best = null;
-    let bestScore = 0;
-    for (const [el, score] of scores) {
-      if (!el.isConnected) continue;
-      if (score > bestScore) {
-        best = el;
-        bestScore = score;
-      }
-    }
-    if (!best || bestScore < 100) return body;
-    if ((best.innerText || '').trim().length < 200) return body;
-    return best;
+    if (!scored.length) return body;
+    scored.sort((a, b) => b.score - a.score);
+    const top = scored[0];
+    if (top.score < 120) return body;
+
+    // 同一梯队（≥85% 最高分）里取文字最少的 = 最内层的那个
+    const band = scored.filter((s2) => s2.score >= top.score * 0.85).sort((a, b) => a.textLen - b.textLen);
+    const chosen = band[0].textLen >= 100 ? band[0] : top;
+    if (chosen.textLen < 120) return body;
+    return chosen.el;
   }
 
   /** 扫描页面，返回还没翻过的段 [{key, text}] */
@@ -687,5 +717,29 @@
   });
 
   // 调试钩子（隔离世界）
-  window.__llmPageTranslatorApi = { start, restore, snapshot };
+  window.__llmPageTranslatorApi = {
+    start,
+    restore,
+    snapshot,
+    debug: () => {
+      const el = state.root;
+      const desc = el
+        ? `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${
+            typeof el.className === 'string' && el.className ? '.' + el.className.split(/\s+/).slice(0, 3).join('.') : ''
+          }`
+        : null;
+      return {
+        scope: state.scope,
+        root: desc,
+        rootTextLen: el ? (el.innerText || '').length : 0,
+        bodyTextLen: (document.body.innerText || '').length,
+        total: state.total,
+        done: state.done,
+        failed: state.failed,
+        queue: state.queue.length,
+        inFlight: state.inFlight,
+        blocks: document.querySelectorAll('[data-lt-page]').length,
+      };
+    },
+  };
 })();
