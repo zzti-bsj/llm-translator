@@ -115,16 +115,17 @@
     .lt-pos { flex-shrink: 0; font-style: italic; color: var(--lt-muted); min-width: 38px; }
     .lt-sense-phon { flex-shrink: 0; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--lt-muted); }
     .lt-mean { flex: 1; }
+    /* 音标小抄也是辅助信息：整块降一档，全用次要色、不加粗 */
     .lt-sym-title {
       margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--lt-border);
-      font-size: 12px; color: var(--lt-muted); font-weight: 600;
+      font-size: 11px; color: var(--lt-muted); font-weight: 400; opacity: .7; letter-spacing: .02em;
     }
-    .lt-symbols { margin-top: 2px; }
-    .lt-sym-row { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--lt-border); }
+    .lt-symbols { margin-top: 2px; opacity: .68; }
+    .lt-sym-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--lt-border); }
     .lt-sym-row:last-child { border-bottom: none; }
-    .lt-sym { flex-shrink: 0; width: 34px; font-family: ui-monospace, Menlo, monospace; font-size: 15px; font-weight: 600; }
-    .lt-sym-cn { flex-shrink: 0; width: 92px; font-size: 12.5px; font-weight: 600; }
-    .lt-sym-tip { flex: 1; font-size: 12px; color: var(--lt-muted); line-height: 1.5; }
+    .lt-sym { flex-shrink: 0; width: 34px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; font-weight: 500; color: var(--lt-muted); }
+    .lt-sym-cn { flex-shrink: 0; width: 92px; font-size: 12px; font-weight: 400; color: var(--lt-muted); }
+    .lt-sym-tip { flex: 1; font-size: 11.5px; color: var(--lt-muted); line-height: 1.5; }
     @media (prefers-color-scheme: dark) {
       .lt-panel {
         --lt-bg: #111827;
