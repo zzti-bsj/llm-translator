@@ -118,6 +118,23 @@ async function main() {
   } catch {
     remoteHead = null;
   }
+  let refExists = Boolean(remoteHead);
+
+  // 空仓库：Git Data API 会返回 409 "Git Repository is empty"，
+  // 先用 Contents API 塞一个占位提交把仓库激活，稍后把 main 强推到本地历史（占位提交变成孤儿对象）
+  if (!refExists) {
+    try {
+      await api('PUT', `/repos/${repo}/contents/.bootstrap`, {
+        message: 'bootstrap',
+        content: Buffer.from('').toString('base64'),
+      });
+    } catch (err) {
+      if (!/422|already exists/i.test(String(err?.message || ''))) throw err;
+    }
+    refExists = true;
+    console.log('空仓库：已建占位提交激活，稍后 main 会强推到本地历史（占位提交丢弃）');
+  }
+
   const localHead = git(['rev-parse', branch], { encoding: 'utf8' }).trim();
   if (remoteHead === localHead) {
     console.log('远端已经和本地一致，不用推');
@@ -157,7 +174,7 @@ async function main() {
     console.log(`  [${i + 1}/${commits.length}] ${commit.slice(0, 7)} → ${parent.slice(0, 7)}  ${meta.message.split('\n')[0].slice(0, 60)}`);
   }
 
-  if (remoteHead) {
+  if (refExists) {
     await api('PATCH', `/repos/${repo}/git/refs/heads/${branch}`, { sha: parent, force: true });
   } else {
     await api('POST', `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: parent });
