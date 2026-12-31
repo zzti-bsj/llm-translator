@@ -114,7 +114,10 @@
     .lt-sense { display: flex; gap: 6px; margin-bottom: 4px; font-size: 13.5px; line-height: 1.55; }
     .lt-pos { flex-shrink: 0; font-style: italic; color: var(--lt-muted); min-width: 38px; }
     .lt-sense-phon { flex-shrink: 0; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--lt-muted); }
-    .lt-mean { flex: 1; }
+    .lt-mean { flex: 1; display: flex; flex-direction: column; gap: 1px; }
+    .lt-meaning { display: block; }
+    .lt-meaning:first-child { font-weight: 500; }
+    .lt-meaning + .lt-meaning { color: var(--lt-muted); }
     /* 音标小抄也是辅助信息：整块降一档，全用次要色、不加粗 */
     .lt-sym-title {
       margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--lt-border);
@@ -164,6 +167,7 @@
 
   let lastRect = null;
   let lastSelectionText = '';
+  let lastSelectionContext = ''; // 选中那段文字所在的原句，给词条模式当 context
   let currentPort = null;
   let requestPending = false; // 是否正在等这次请求的结果（等结果时才把断线当错误）
   let keepAliveTimer = null;  // 长时间等首字时，给 service worker 续命用
@@ -339,6 +343,41 @@
     return String(sel.toString() || '').trim();
   }
 
+  /** 选中文字所在块（段落）的整句文字，作为语境传给词条模式 */
+  function selectionContextOf(sel, maxLen = 320) {
+    try {
+      let el = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null;
+      if (!el) return '';
+      if (el.nodeType !== 1) el = el.parentElement;
+      while (el && el !== document.body) {
+        const display = getComputedStyle(el).display || '';
+        if (display && !display.startsWith('inline') && display !== 'contents') break;
+        el = el.parentElement;
+      }
+      const block = el && el !== document.documentElement ? el : null;
+      let text = block ? block.innerText || block.textContent || '' : '';
+      text = String(text).replace(/\s+/g, ' ').trim();
+      if (text.length > maxLen) text = text.slice(0, maxLen);
+      return text;
+    } catch {
+      return '';
+    }
+  }
+
+  /** 当前请求要用哪个上下文：选区还在且文字一致就用现在的，否则沿用上次记的 */
+  function contextFor(text) {
+    try {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && String(sel.toString() || '').trim() === text) {
+        const fresh = selectionContextOf(sel);
+        if (fresh) lastSelectionContext = fresh;
+      }
+    } catch {
+      /* ignore */
+    }
+    return lastSelectionContext || '';
+  }
+
   function selectionRectOf(sel) {
     try {
       const range = sel.getRangeAt(0);
@@ -376,6 +415,7 @@
 
     lastRect = rect;
     lastSelectionText = text;
+    lastSelectionContext = selectionContextOf(sel);
 
     if (config.autoTranslate) {
       hideBubble();
@@ -510,10 +550,15 @@
         ph.textContent = sense.phonetic;
         row.appendChild(ph);
       }
-      const mean = document.createElement('span');
-      mean.className = 'lt-mean';
-      mean.textContent = (sense.meanings || []).join('；');
-      row.appendChild(mean);
+      const meanBox = document.createElement('span');
+      meanBox.className = 'lt-mean';
+      (sense.meanings || []).forEach((m) => {
+        const line = document.createElement('span');
+        line.className = 'lt-meaning';
+        line.textContent = m;
+        meanBox.appendChild(line);
+      });
+      row.appendChild(meanBox);
       sensesBox.appendChild(row);
     }
 
@@ -627,6 +672,7 @@
       type: 'translate',
       text,
       mode: requested,
+      context: requested === 'sentence' ? '' : contextFor(text),
       targetLang: config.targetLang,
       sourceLang: config.sourceLang || 'auto',
     });

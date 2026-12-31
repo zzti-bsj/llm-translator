@@ -120,9 +120,10 @@ chrome.runtime.onConnect.addListener((port) => {
       const targetLang = msg.targetLang || cfg.targetLang;
       const sourceLang = msg.sourceLang || cfg.sourceLang || 'auto';
 
-      // 词条模式：非流式，一次拿回 JSON 词条
+      // 词条模式：非流式，一次拿回 JSON 词条（带上原文上下文，用于把符合语境的释义排第一）
       if (resolveMode(msg.mode, text) === 'word') {
-        const entry = await fetchWordEntry(cfg, text, targetLang, controller.signal);
+        const context = typeof msg.context === 'string' ? msg.context.slice(0, 400) : '';
+        const entry = await fetchWordEntry(cfg, text, targetLang, controller.signal, context);
         safePost(port, {
           type: 'word',
           entry,
@@ -237,8 +238,8 @@ function handlePagePort(port) {
 }
 
 /** 词条：非流式请求 + JSON 解析 */
-async function fetchWordEntry(cfg, text, targetLang, signal) {
-  const messages = buildWordMessages({ word: text, targetLang });
+async function fetchWordEntry(cfg, text, targetLang, signal, context = '') {
+  const messages = buildWordMessages({ word: text, targetLang, context });
   const body = buildRequestBody(cfg, messages, { stream: false });
   const res = await fetch(chatEndpoint(cfg.baseUrl), {
     method: 'POST',

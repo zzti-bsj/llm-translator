@@ -23,6 +23,8 @@ const TEST_HTML = `<!doctype html>
   <p id="p2">Artificial intelligence is transforming how people learn languages.</p>
   <p id="p3">这是一段中文文本，用来测试中译英。</p>
   <p id="w1">deliberate</p>
+  <p id="ctx1">We sat on the river bank and watched the water flow by.</p>
+  <p id="ctx2">She went to the bank to deposit her salary.</p>
 </body>
 </html>`;
 
@@ -115,7 +117,31 @@ graph = builder.compile(checkpointer=InMemorySaver())</code></pre>
 </body>
 </html>`;
 
-function mockWordEntry(word) {
+function parseWordRequest(userText) {
+  const text = String(userText || '');
+  const w = text.match(/单词：(.+?)(?:\n|$)/);
+  const c = text.match(/上下文[^：]*：([\s\S]*)$/);
+  return { word: w ? w[1].trim() : text.trim(), context: c ? c[1].trim() : '' };
+}
+
+function mockWordEntry(word, context = '') {
+  const lower = String(word || '').toLowerCase();
+  // bank 是经典的多义词：根据上下文决定哪条释义排第一（e2e 用它验证「上下文相关的释义放最上面」）
+  if (lower === 'bank') {
+    const river = /river|water|shore|stream|boat/i.test(String(context || ''));
+    const primary = river ? '河岸，河堤' : '银行';
+    const secondary = river ? '银行' : '河岸，河堤';
+    return {
+      word,
+      phonetic: { uk: '/bæŋk/', us: '/bæŋk/' },
+      respell: '邦克',
+      respellTip: '一个音节，短促有力',
+      senses: [
+        { pos: 'n.', phonetic: '', meanings: [primary, secondary, '库，存储（如 data bank）'] },
+        { pos: 'v.', phonetic: '', meanings: ['把…存入银行', '（飞机）倾斜着飞'] },
+      ],
+    };
+  }
   return {
     word,
     phonetic: { uk: '/dɪˈlɪbərət/', us: '/dɪˈlɪbərət/' },
@@ -214,7 +240,8 @@ const server = http.createServer(async (req, res) => {
         for (const [k, v] of Object.entries(input)) out[k] = '【译文】' + String(v);
         content = JSON.stringify(out);
       } else if (/词典|JSON/.test(sysText)) {
-        content = JSON.stringify(mockWordEntry(userText.trim()));
+        const { word, context } = parseWordRequest(userText);
+        content = JSON.stringify(mockWordEntry(word, context));
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(

@@ -585,6 +585,7 @@ async function main() {
         pos: row.querySelector('.lt-pos').textContent,
         phon: row.querySelector('.lt-sense-phon')?.textContent || '',
         mean: row.querySelector('.lt-mean').textContent,
+        meanings: Array.from(row.querySelectorAll('.lt-meaning')).map((n) => n.textContent),
       })),
       symTitle: q('.lt-sym-title').textContent,
       symTitleHidden: q('.lt-sym-title').hidden,
@@ -613,8 +614,9 @@ async function main() {
     wordState ? `title=${wordState.title} bodyHidden=${wordState.bodyHidden}` : '(超时)');
   check('显示音标（英/美）', Boolean(wordState && /英/.test(wordState.phon) && /dɪˈlɪbərət/.test(wordState.phon)), wordState?.phon);
   check('显示整词中文拟音', Boolean(wordState && /中文拟音/.test(wordState.respell) && /迪-利-伯-瑞特/.test(wordState.respell) && /重音/.test(wordState.respell)), wordState?.respell);
-  check('按词性分组 + 多条释义', Boolean(wordState && wordState.senses.length === 2
-      && wordState.senses[0].pos === 'adj.' && wordState.senses[0].mean.includes('故意的')
+  check('按词性分组 + 多条释义分行', Boolean(wordState && wordState.senses.length === 2
+      && wordState.senses[0].pos === 'adj.' && wordState.senses[0].meanings.length === 2
+      && wordState.senses[0].meanings[0].includes('故意的') && wordState.senses[0].meanings[1].includes('从容不迫')
       && wordState.senses[1].pos === 'v.' && wordState.senses[1].phon === '/dɪˈlɪbəreɪt/'),
     wordState ? JSON.stringify(wordState.senses) : '');
   check('每个音标都有中文读法 + 口型/技巧',
@@ -653,6 +655,72 @@ async function main() {
     host.shadowRoot.querySelector('[data-act="close"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
     return true;
   })()`);
+
+  // ============ 词条卡：上下文相关 + 多释义 ============
+  const selectWordIn = (id, word) => `(() => {
+    const p = document.getElementById('${id}');
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      const i = n.nodeValue.indexOf('${word}');
+      if (i >= 0) {
+        const r = document.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + ${word.length});
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, composed: true }));
+        return true;
+      }
+    }
+    return false;
+  })()`;
+
+  const translateWordAt = async (id, word) => {
+    const ok = await pageCdp.eval(selectWordIn(id, word));
+    if (!ok) return null;
+    await waitFor(
+      async () =>
+        pageCdp.eval(`(() => {
+          const host = document.getElementById('llm-translator-host');
+          const b = host && host.shadowRoot && host.shadowRoot.querySelector('.lt-bubble');
+          return Boolean(b && !b.hidden);
+        })()`),
+      { timeout: 3000, interval: 10 },
+    );
+    await pageCdp.eval(`(() => {
+      const host = document.getElementById('llm-translator-host');
+      host.shadowRoot.querySelector('.lt-bubble').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+      return true;
+    })()`);
+    const st = await waitFor(
+      async () => {
+        const w = await pageCdp.eval(readWord);
+        return w && !w.wordBoxHidden && w.word && w.word.toLowerCase() === word && w.senses.length ? w : null;
+      },
+      { timeout: 8000, interval: 150 },
+    );
+    await pageCdp.eval(`(() => {
+      const host = document.getElementById('llm-translator-host');
+      const btn = host.shadowRoot.querySelector('[data-act="close"]');
+      if (btn) btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+      return true;
+    })()`);
+    return st;
+  };
+
+  const bankRiver = await translateWordAt('ctx1', 'bank');
+  const bankMoney = await translateWordAt('ctx2', 'bank');
+  check('上下文相关：river 句里 bank 的第一条释义是「河岸」',
+    Boolean(bankRiver && bankRiver.senses[0].meanings[0].includes('河岸')),
+    bankRiver ? JSON.stringify(bankRiver.senses[0].meanings) : '(超时)');
+  check('上下文相关：deposit 句里 bank 的第一条释义是「银行」',
+    Boolean(bankMoney && bankMoney.senses[0].meanings[0].includes('银行')),
+    bankMoney ? JSON.stringify(bankMoney.senses[0].meanings) : '(超时)');
+  check('多释义：每个词性都列出多条释义（不只一条）',
+    Boolean(bankRiver && bankRiver.senses[0].meanings.length >= 3 && bankRiver.senses[1].meanings.length >= 2),
+    bankRiver ? JSON.stringify(bankRiver.senses.map((s) => s.pos + s.meanings.length)) : '');
 
   // ============ 整页翻译（中英对照 + 滚动动态内容自动补翻） ============
   const articleUrl = `http://127.0.0.1:${MOCK_PORT}/article.html`;

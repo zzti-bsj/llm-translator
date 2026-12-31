@@ -61,11 +61,27 @@ test('describeSymbols：空输入返回空数组', () => {
 test('buildWordMessages：system 里替换目标语言，user 是单词本身', () => {
   const msgs = buildWordMessages({ word: ' deliberate ', targetLang: '中文（简体）' });
   assert.equal(msgs.length, 2);
-  assert.deepEqual(msgs[1], { role: 'user', content: 'deliberate' });
+  assert.deepEqual(msgs[1], { role: 'user', content: '单词：deliberate' });
   assert.doesNotMatch(msgs[0].content, /\{\{targetLang\}\}/);
   assert.match(msgs[0].content, /JSON/);
   assert.match(msgs[0].content, /respell/);
   assert.match(WORD_SYSTEM_PROMPT, /senses/);
+});
+
+test('buildWordMessages：有上下文时带上原句，并要求上下文释义排第一 + 必须多种释义', () => {
+  const msgs = buildWordMessages({
+    word: 'bank',
+    targetLang: '中文（简体）',
+    context: 'We sat on the river bank and watched the water flow by.',
+  });
+  assert.match(msgs[1].content, /^单词：bank/);
+  assert.match(msgs[1].content, /上下文/);
+  assert.match(msgs[1].content, /river bank/);
+
+  assert.match(WORD_SYSTEM_PROMPT, /上下文优先/);
+  assert.match(WORD_SYSTEM_PROMPT, /放在第一条/);
+  assert.match(WORD_SYSTEM_PROMPT, /必须给多种释义/);
+  assert.match(WORD_SYSTEM_PROMPT, /2–4 条/);
 });
 
 /* ------------------------------ 词条解析 ------------------------------ */
