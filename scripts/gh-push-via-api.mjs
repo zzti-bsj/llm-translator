@@ -186,9 +186,13 @@ async function main() {
   const localTree = git(['rev-parse', `${branch}^{tree}`], { encoding: 'utf8' }).trim();
   console.log(`远端 ${branch} = ${ref.object.sha}`);
   console.log(`本地 ${branch} = ${localHead}`);
-  console.log(`tree 一致：${remoteCommit.tree.sha === localTree}（远端 ${remoteCommit.tree.sha.slice(0, 12)} / 本地 ${localTree.slice(0, 12)}）`);
+  const treeOk = remoteCommit.tree.sha === localTree;
+  console.log(`tree 一致：${treeOk}（远端 ${remoteCommit.tree.sha.slice(0, 12)} / 本地 ${localTree.slice(0, 12)}）`);
+  if (!treeOk) {
+    throw new Error('远端 tree 和本地 HEAD 的 tree 不一致，推送不完整');
+  }
   if (ref.object.sha !== localHead) {
-    throw new Error('远端 commit 和本地 HEAD 不一致，推送可能不完整');
+    console.log('提示：GitHub 按 API 里的 author/committer 重新生成了 commit（内容/tree 一致），所以 commit sha 和本地不同，属正常');
   }
   console.log('✅ 推送完成');
 }

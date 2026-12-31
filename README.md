@@ -97,6 +97,8 @@ npm run e2e              # 真浏览器端到端自测（37 项检查，自动�
 npm run icons            # 重新生成图标
 ```
 
+> 本机直连 `github.com:443` 不通时（`git push` 会超时），用 `node scripts/gh-push-via-api.mjs` 走 GitHub REST API 推送：它把本地每个提交的 blob/tree 上传、重建 commit（保留 author/日期和父子关系），再更新分支 ref，最后校验远端 tree 与本地一致。Token 取自 `GITHUB_TOKEN` 或 `~/.git-credentials`。
+
 `scripts/e2e-test.mjs` 做的事：复制一份扩展 → 起假 LLM → 启动 Chrome 加载扩展 → 写入配置 → 模拟划词 → 检查气泡 → 点击翻译 → 断言流式增长 / 按钮可见 / 错误态 / 右键消息链路 / 关闭 → **选单词断言词条卡**（音标/拟音/词性释义/音标读法/切整句）→ 打设置页和弹窗页断言 → 两张截图。全程不消耗真实 API 额度。
 
 注意：**品牌版 Chrome 从 137 起不再支持 `--load-extension`**，所以 e2e 脚本会自动去找 Chrome for Testing / Chromium（本机 Playwright 缓存里有）。找不到时用 `CHROME_PATH=/path/to/chrome npm run e2e` 指定；`HEADFUL=1` 可见界面运行。
