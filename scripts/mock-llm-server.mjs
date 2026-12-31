@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+/**
+ * 本地假 LLM 服务（OpenAI 兼容），用于离线验证插件链路，不消耗任何 token。
+ *
+ * 启动：node scripts/mock-llm-server.mjs [port]   （默认 8787）
+ * 端点：
+ *   POST /v1/chat/completions   流式/非流式
+ *   GET  /test.html             测试页面
+ *   GET  /health                {"ok":true}
+ */
+import http from 'node:http';
+
+const port = Number(process.argv[2] || 8787);
+
+const TEST_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>LLM Translator Test Page</title>
+<style>body{font:18px/1.8 -apple-system,sans-serif;max-width:720px;margin:60px auto;padding:0 20px}</style>
+</head>
+<body>
+  <h1>Translation test page</h1>
+  <p id="p1">The quick brown fox jumps over the lazy dog near the river bank.</p>
+  <p id="p2">Artificial intelligence is transforming how people learn languages.</p>
+  <p id="p3">这是一段中文文本，用来测试中译英。</p>
+</body>
+</html>`;
+
+function mockTranslation(text) {
+  return `【译文】${text}`.slice(0, 200);
+}
+
+function sseChunks(reply) {
+  // 按 4 个字符切块模拟流式
+  const parts = [];
+  for (let i = 0; i < reply.length; i += 4) parts.push(reply.slice(i, i + 4));
+  return parts;
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => (data += c));
+    req.on('end', () => resolve(data));
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${port}`);
+
+  if (req.method === 'GET' && url.pathname === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (req.method === 'GET' && (url.pathname === '/test.html' || url.pathname === '/')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(TEST_HTML);
+    return;
+  }
+
+  // 只接受标准端点，写成别的路径会得到 404（用于验证插件的错误提示）
+  if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
+    const raw = await readBody(req);
+    let body = {};
+    try {
+      body = JSON.parse(raw || '{}');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'invalid json' } }));
+      return;
+    }
+
+    // 简单的鉴权模拟：必须带 Authorization
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Bearer ') || auth.length < 10) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'missing or invalid api key' } }));
+      return;
+    }
+
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const userText = messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+    const reply = mockTranslation(userText);
+
+    if (!body.stream) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'mock-1',
+          object: 'chat.completion',
+          model: body.model || 'mock',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    let i = 0;
+    const parts = sseChunks(reply);
+    const timer = setInterval(() => {
+      if (i >= parts.length) {
+        res.write(`data: {"id":"mock-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+        clearInterval(timer);
+        return;
+      }
+      const piece = JSON.stringify({ id: 'mock-1', choices: [{ index: 0, delta: { content: parts[i] }, finish_reason: null }] });
+      res.write(`data: ${piece}\n\n`);
+      i += 1;
+    }, 40);
+    req.on('close', () => clearInterval(timer));
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'not found' }));
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`mock-llm listening on http://127.0.0.1:${port}`);
+  console.log(`  Base URL 填: http://127.0.0.1:${port}/v1`);
+  console.log(`  测试页: http://127.0.0.1:${port}/test.html`);
+});

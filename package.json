@@ -1,0 +1,13 @@
+{
+  "name": "llm-translator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome 划词/右键翻译扩展，LLM 可配置（默认 DeepSeek），支持朗读",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "icons": "python3 scripts/make_icons.py",
+    "mock-llm": "node scripts/mock-llm-server.mjs",
+    "e2e": "node scripts/e2e-test.mjs"
+  }
+}

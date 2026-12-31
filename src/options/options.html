@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LLM 翻译助手 · 设置</title>
+  <link rel="stylesheet" href="../shared/ui.css" />
+</head>
+<body>
+  <div class="wrap">
+    <h1>LLM 翻译助手 · 设置</h1>
+    <p class="sub">支持任意 OpenAI 兼容接口，默认使用 DeepSeek。API Key 只保存在本机扩展存储里。</p>
+
+    <!-- 模型 -->
+    <div class="card">
+      <h2>模型</h2>
+
+      <div class="row">
+        <div class="field">
+          <label for="provider">服务商</label>
+          <select id="provider"></select>
+        </div>
+        <div class="field">
+          <label for="model">模型名</label>
+          <input id="model" type="text" spellcheck="false" placeholder="deepseek-flash" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="baseUrl">Base URL</label>
+        <input id="baseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com" />
+        <div class="hint">按 OpenAI 兼容格式拼接 <code>/chat/completions</code>。DeepSeek：<code>https://api.deepseek.com</code>；OpenAI：<code>https://api.openai.com/v1</code>。</div>
+      </div>
+
+      <div class="field">
+        <label for="apiKey">API Key</label>
+        <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-..." />
+        <div class="hint">存在 <code>chrome.storage.local</code>，本机浏览器可见，请勿在公共电脑上保存。</div>
+      </div>
+
+      <div class="actions">
+        <button id="save" class="primary" type="button">保存设置</button>
+        <button id="test" type="button">测试连接</button>
+        <button id="grant" type="button">授权接口域名</button>
+        <button id="reset" type="button">恢复默认</button>
+        <span id="status" class="status"></span>
+      </div>
+      <div id="permHint" class="hint"></div>
+    </div>
+
+    <!-- 翻译行为 -->
+    <div class="card">
+      <h2>翻译行为</h2>
+
+      <div class="row">
+        <div class="field">
+          <label for="sourceLang">源语言</label>
+          <select id="sourceLang"></select>
+        </div>
+        <div class="field">
+          <label for="targetLang">目标语言</label>
+          <select id="targetLang"></select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="temperature">温度（0 最稳定，翻译建议 0.1–0.3）</label>
+        <input id="temperature" type="number" min="0" max="2" step="0.1" />
+      </div>
+
+      <label class="check">
+        <input id="selectionBubble" type="checkbox" />
+        <div>
+          <div class="t">划词后显示「译」按钮</div>
+          <div class="d">选中文字后弹出小气泡，点一下才翻译（默认开启）</div>
+        </div>
+      </label>
+
+      <label class="check">
+        <input id="autoTranslate" type="checkbox" />
+        <div>
+          <div class="t">选中即自动翻译</div>
+          <div class="d">选中文字后不等点击，直接开始翻译（会覆盖上面的按钮方式）</div>
+        </div>
+      </label>
+
+      <label class="check">
+        <input id="speakOnTranslate" type="checkbox" />
+        <div>
+          <div class="t">翻译完成后自动朗读译文</div>
+          <div class="d">使用浏览器内置语音，设置里可调音色和语速</div>
+        </div>
+      </label>
+
+      <div class="field">
+        <label for="maxSelectionLength">单次翻译最大字数</label>
+        <input id="maxSelectionLength" type="number" min="100" max="20000" step="100" />
+      </div>
+
+      <div class="field">
+        <label for="systemPrompt">系统提示词（{{targetLang}} 会被替换成目标语言）</label>
+        <textarea id="systemPrompt" spellcheck="false"></textarea>
+      </div>
+    </div>
+
+    <!-- 朗读 -->
+    <div class="card">
+      <h2>朗读（TTS）</h2>
+
+      <div class="field">
+        <label for="ttsRate">语速：<span id="ttsRateValue">1.0</span>×</label>
+        <input id="ttsRate" type="range" min="0.5" max="2" step="0.1" />
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="ttsVoiceSource">原文音色</label>
+          <select id="ttsVoiceSource"></select>
+        </div>
+        <div class="field">
+          <label for="ttsVoiceTarget">译文音色</label>
+          <select id="ttsVoiceTarget"></select>
+        </div>
+      </div>
+      <div class="hint">留空 = 按语言自动挑选系统音色。macOS 可在「系统设置 → 辅助功能 → 朗读内容 → 系统声音」里下载更多中文语音。</div>
+    </div>
+  </div>
+
+  <script type="module" src="./options.js"></script>
+</body>
+</html>

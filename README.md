@@ -1,0 +1,112 @@
+# LLM 翻译助手（Chrome MV3 扩展）
+
+划词即译、右键翻译、朗读发音的 Chrome 扩展。**模型可配置，默认 DeepSeek**（任何 OpenAI 兼容接口都能接：OpenAI / 硅基流动 / Ollama / 自建网关）。
+
+- 划词 → 出现「译」小气泡 → 点一下出结果（也可开启「选中即自动翻译」）
+- 右键 → 「翻译选中文字」/「朗读选中文字」
+- 结果面板：流式输出、**读原文 / 读译文**（浏览器语音）、复制、Esc 关闭
+- 设置页：服务商 / Base URL / 模型名 / API Key / 源语言 / 目标语言 / 提示词 / 温度 / TTS 音色语速，支持「测试连接」和「授权接口域名」
+
+## 目录结构
+
+```
+llm-translator/
+├── manifest.json                 # MV3 清单
+├── icons/                        # 16/32/48/128 图标（scripts/make_icons.py 生成）
+├── src/
+│   ├── background/service-worker.js   # 右键菜单、流式翻译（fetch 在这里发）、测试连接
+│   ├── content/content.js             # 划词气泡 + 翻译面板 + TTS（Shadow DOM 隔离样式）
+│   ├── options/options.{html,js}      # 设置页
+│   ├── popup/popup.{html,js}          # 工具栏弹窗（快速开关 + 测试连接）
+│   └── shared/
+│       ├── config.js             # 配置模型（默认值 / 预设 / 归一化 / 校验 / storage 读写）
+│       ├── prompt.js             # messages 组装、请求体组装
+│       ├── sse.js                # OpenAI 兼容 SSE 增量解析
+│       ├── errors.js             # 面向用户的错误文案
+│       └── ui.css                # 设置页 / 弹窗共用样式
+├── scripts/
+│   ├── make_icons.py             # 生成图标
+│   ├── mock-llm-server.mjs       # 本地假 LLM 服务（离线验证，不烧 token）
+│   └── e2e-test.mjs              # 真浏览器端到端自测（CDP 驱动）
+├── tests/shared.test.mjs         # node:test 单测（19 条）
+└── docs/e2e-screenshot.png       # 最近一次 e2e 的面板截图
+```
+
+## 安装（开发者模式加载）
+
+1. 打开 Chrome：`chrome://extensions`
+2. 右上角打开「开发者模式」
+3. 点「加载已解压的扩展程序」，选中本目录 `/Users/bsj/Project/Dev/llm-translator`
+4. 点扩展图标 → 「打开设置」→ 填 API Key（DeepSeek 的 key 在 https://platform.deepseek.com/api_keys 申请）
+5. 点「测试连接」，看到「连接成功」即可
+
+> 默认配置：`provider=deepseek`、`baseUrl=https://api.deepseek.com`、`model=deepseek-flash`。
+> 改成别的服务商：服务商选「自定义」，填 Base URL（按 OpenAI 兼容格式自动拼 `/chat/completions`）和模型名，然后点一次「授权接口域名」（浏览器会弹窗确认授权，否则跨域请求会被拦）。
+
+## 日常使用
+
+| 操作 | 效果 |
+|---|---|
+| 选中文字 → 点「译」 | 流式出译文 |
+| 选中文字 → 右键 → 翻译选中文字 | 同上，不依赖气泡 |
+| 选中文字 → 右键 → 朗读选中文字 | 直接朗读，用系统语音读原文 |
+| 面板里「读原文 / 读译文」 | 原文按检测出的语言读，译文按目标语言读 |
+| `Esc` 或点面板外 | 关闭面板并中断上游请求 |
+
+朗读用的是浏览器 `speechSynthesis`，免费、不需要额外 key。macOS 可在「系统设置 → 辅助功能 → 朗读内容 → 系统声音」里下载更多中文音色，然后在设置页选择。
+
+## 配置项说明
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `provider` | `deepseek` | `deepseek` / `openai` / `custom`，切换时自动填预设的 baseUrl 和 model |
+| `baseUrl` | `https://api.deepseek.com` | 末尾斜杠会自动去掉，接口固定为 `<baseUrl>/chat/completions` |
+| `model` | `deepseek-flash` | DeepSeek 当前模型名（`deepseek-v4-pro` 亦可） |
+| `apiKey` | 空 | 存 `chrome.storage.local`，本机明文可读，公共电脑别存 |
+| `sourceLang` | `auto` | 源语言，`auto` 表示让模型自己判断 |
+| `targetLang` | `中文（简体）` | 决定提示词里的 `{{targetLang}}`，也决定「读译文」的语音语言 |
+| `systemPrompt` | 见 `src/shared/config.js` | 支持 `{{targetLang}}` 占位符 |
+| `temperature` | `0.2` | 翻译建议 0.1–0.3 |
+| `selectionBubble` | `true` | 划词后是否出现「译」按钮 |
+| `autoTranslate` | `false` | 选中即翻译（会取代气泡点击） |
+| `speakOnTranslate` | `false` | 翻译完成后自动朗读译文 |
+| `ttsRate` | `1.0` | 0.5–2.0 |
+| `ttsVoiceSource` / `ttsVoiceTarget` | 空 | 留空 = 按语言自动挑系统音色 |
+| `maxSelectionLength` | `3000` | 超过就不弹气泡，避免误发长文本烧 token |
+
+## 开发与验证
+
+```bash
+npm test                 # 19 条单测（配置归一化、提示词组装、SSE 解析、错误文案）
+npm run mock-llm         # 起本地假 LLM 服务 127.0.0.1:8787（可选）
+npm run e2e              # 真浏览器端到端自测（15 项检查，自动起 mock 服务 + 临时 profile）
+npm run icons            # 重新生成图标
+```
+
+`scripts/e2e-test.mjs` 做的事：复制一份扩展 → 起假 LLM → 启动 Chrome 加载扩展 → 写入配置 → 模拟划词 → 检查气泡 → 点击翻译 → 断言流式增长 / 按钮可见 / 错误态 / 右键消息链路 / 关闭 → 打设置页和弹窗页断言 → 截图到 `docs/e2e-screenshot.png`。全程不消耗真实 API 额度。
+
+注意：**品牌版 Chrome 从 137 起不再支持 `--load-extension`**，所以 e2e 脚本会自动去找 Chrome for Testing / Chromium（本机 Playwright 缓存里有）。找不到时用 `CHROME_PATH=/path/to/chrome npm run e2e` 指定；`HEADFUL=1` 可见界面运行。
+
+### 架构要点（改代码前先看）
+
+- **fetch 只在 service worker 里发**：内容脚本发跨域请求会受页面 CORS 限制；SW 有 `host_permissions` 就不受限制。
+- **流式走 Port**：内容脚本 `chrome.runtime.connect({name:'llm-translate'})`，SW 边读 SSE 边 `port.postMessage({type:'chunk'})`；内容脚本关面板 → `port.disconnect()` → SW `AbortController.abort()`，不浪费 token。
+- **状态全在 storage**：MV3 的 service worker 30 秒空闲会被回收，不要在内存里存配置。内容脚本用 `chrome.storage.onChanged` 实时跟随设置页修改。
+- **UI 在 Shadow DOM 里**：宿主 `#llm-translator-host` 挂在 `<html>` 下，样式不会被网页污染。注意 `[hidden]` 必须显式写 `display: none !important`，否则会被 `.lt-panel{display:flex}` 覆盖。
+- **权限**：`host_permissions` 只预授权了 `https://api.deepseek.com/*`；其它域名走 `optional_host_permissions` + 设置页「授权接口域名」按钮（`chrome.permissions.request` 必须在用户点击手势里调用）。
+
+## 已知限制 / 后续可做
+
+- Chrome 自带 PDF 阅读器里内容脚本注入不进去，PDF 翻译做不了（需要另外解析 PDF 文件）
+- `input/textarea` 里的选区不支持（`window.getSelection` 拿不到）
+- 不含整页双语对照翻译（二期，见下）
+- 朗读只走浏览器内置语音；想换更自然的音色可以接 `/audio/speech`（OpenAI 兼容 TTS），在 `content.js` 的 `speak()` 里加分支即可
+- 没有缓存：同一段文字重复翻译会重复请求
+
+### Roadmap
+
+- [ ] 翻译结果缓存（`chrome.storage.session` / IndexedDB）
+- [ ] 整页双语对照翻译（遍历文本节点 + MutationObserver 防循环）
+- [ ] 可选云端 TTS（OpenAI 兼容 `/audio/speech`）
+- [ ] 快捷键（`commands` API）与自定义触发键
+- [ ] 术语表 / 个人翻译偏好
