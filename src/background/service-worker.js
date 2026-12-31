@@ -8,6 +8,8 @@ import { getConfig, ensureDefaults, chatEndpoint } from '../shared/config.js';
 import { buildMessages, buildRequestBody, extractMessageText } from '../shared/prompt.js';
 import { createSSEParser, extractDelta } from '../shared/sse.js';
 import { httpErrorMessage, errorMessage } from '../shared/errors.js';
+import { buildWordMessages, parseWordEntry, allPhoneticsOf, resolveMode } from '../shared/wordEntry.js';
+import { describeSymbols } from '../shared/phonetics.js';
 
 const MENU_TRANSLATE = 'lt-translate-selection';
 const MENU_SPEAK = 'lt-speak-selection';
@@ -90,6 +92,20 @@ chrome.runtime.onConnect.addListener((port) => {
 
       const targetLang = msg.targetLang || cfg.targetLang;
       const sourceLang = msg.sourceLang || cfg.sourceLang || 'auto';
+
+      // 词条模式：非流式，一次拿回 JSON 词条
+      if (resolveMode(msg.mode, text) === 'word') {
+        const entry = await fetchWordEntry(cfg, text, targetLang, controller.signal);
+        safePost(port, {
+          type: 'word',
+          entry,
+          symbols: describeSymbols(...allPhoneticsOf(entry)),
+          model: cfg.model,
+          targetLang,
+        });
+        return;
+      }
+
       const messages = buildMessages({ text, targetLang, sourceLang, systemPrompt: cfg.systemPrompt });
       const body = buildRequestBody(cfg, messages, { stream: true });
 
@@ -147,6 +163,23 @@ chrome.runtime.onConnect.addListener((port) => {
     }
   });
 });
+
+/** 词条：非流式请求 + JSON 解析 */
+async function fetchWordEntry(cfg, text, targetLang, signal) {
+  const messages = buildWordMessages({ word: text, targetLang });
+  const body = buildRequestBody(cfg, messages, { stream: false });
+  const res = await fetch(chatEndpoint(cfg.baseUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) throw new UserFacingError(httpErrorMessage(res.status, await safeText(res)));
+  const json = await res.json().catch(() => null);
+  const content = extractMessageText(json);
+  if (!content) throw new UserFacingError('模型没有返回词条内容');
+  return parseWordEntry(content);
+}
 
 /* ------------------------------ 测试连接 ------------------------------ */
 
@@ -210,5 +243,4 @@ async function safeText(res) {
     return '';
   }
 }
-
 

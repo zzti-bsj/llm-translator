@@ -150,6 +150,21 @@ class CDP {
     });
   }
 
+  /** 等扩展自己的上下文就绪（service worker 刚起来时可能先拿到别的上下文） */
+  async waitForExtension(timeout = 6000) {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      try {
+        const t = await this.eval('typeof chrome !== "undefined" && !!chrome && typeof chrome.storage');
+        if (t === 'object') return true;
+      } catch {
+        /* 上下文还没就绪，重试 */
+      }
+      await sleep(100);
+    }
+    return false;
+  }
+
   async eval(expression, { awaitPromise = true } = {}) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const ctx = this.pickContext();
@@ -265,6 +280,7 @@ async function main() {
 
   swCdp = await CDP.connect(swTarget.webSocketDebuggerUrl);
   await swCdp.enableRuntime();
+  if (!(await swCdp.waitForExtension())) throw new Error('service worker 上下文没就绪（拿不到 chrome.storage）');
 
   // 4) 写入配置（指向本地假服务）
   const config = {
@@ -490,6 +506,120 @@ async function main() {
     return getComputedStyle(p).display;
   })()`);
   check('关闭按钮生效（面板视觉隐藏）', Boolean(closed?.hidden) && closedDisplay === 'none', `display=${closedDisplay}`);
+
+  // 12) 词条模式：选一个单词 → 音标 / 中文拟音 / 词性+多释义 / 音标怎么读
+  // 先把上一步故意改坏的 baseUrl 恢复回来
+  await swCdp.eval(`chrome.storage.local.set({config: ${JSON.stringify(config)}})`);
+  await sleep(200);
+  await pageCdp.eval(`(() => {
+    const p = document.getElementById('w1');
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+  const wordBubble = await waitFor(
+    async () =>
+      pageCdp.eval(`(() => {
+        const host = document.getElementById('llm-translator-host');
+        const b = host && host.shadowRoot && host.shadowRoot.querySelector('.lt-bubble');
+        return Boolean(b && !b.hidden);
+      })()`),
+    { timeout: 3000, interval: 10, label: '单词气泡' },
+  );
+  if (!wordBubble) check('选单词后出现气泡', false);
+  await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    host.shadowRoot.querySelector('.lt-bubble').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+
+  const readWord = `(() => {
+    const host = document.getElementById('llm-translator-host');
+    const sr = host && host.shadowRoot;
+    if (!sr) return null;
+    const q = (sel) => sr.querySelector(sel);
+    return {
+      title: q('.lt-title').textContent,
+      wordBoxHidden: q('.lt-word').hidden,
+      word: q('.lt-word-text').textContent,
+      phon: q('.lt-phon').textContent,
+      respell: q('.lt-respell').textContent,
+      senses: Array.from(sr.querySelectorAll('.lt-sense')).map((row) => ({
+        pos: row.querySelector('.lt-pos').textContent,
+        phon: row.querySelector('.lt-sense-phon')?.textContent || '',
+        mean: row.querySelector('.lt-mean').textContent,
+      })),
+      symTitle: q('.lt-sym-title').textContent,
+      symTitleHidden: q('.lt-sym-title').hidden,
+      symbols: Array.from(sr.querySelectorAll('.lt-sym-row')).map((row) => ({
+        s: row.querySelector('.lt-sym').textContent,
+        cn: row.querySelector('.lt-sym-cn').textContent,
+        tip: row.querySelector('.lt-sym-tip').textContent,
+      })),
+      status: q('.lt-status').textContent,
+      bodyHidden: q('.lt-body').hidden,
+      speakDstHidden: q('[data-act="speak-dst"]').hidden,
+      switchLabel: q('[data-act="switch-mode"]').textContent,
+    };
+  })()`;
+
+  const wordState = await waitFor(
+    async () => {
+      const w = await pageCdp.eval(readWord);
+      return w && !w.wordBoxHidden && w.word === 'deliberate' && w.senses.length ? w : null;
+    },
+    { timeout: 8000, interval: 150, label: '词条卡' },
+  );
+
+  check('选单词走词条模式（标题=词条，不显示整句正文）',
+    Boolean(wordState) && wordState.title === '词条' && wordState.bodyHidden === true && wordState.speakDstHidden === true,
+    wordState ? `title=${wordState.title} bodyHidden=${wordState.bodyHidden}` : '(超时)');
+  check('显示音标（英/美）', Boolean(wordState && /英/.test(wordState.phon) && /dɪˈlɪbərət/.test(wordState.phon)), wordState?.phon);
+  check('显示整词中文拟音', Boolean(wordState && /中文拟音/.test(wordState.respell) && /迪-利-伯-瑞特/.test(wordState.respell) && /重音/.test(wordState.respell)), wordState?.respell);
+  check('按词性分组 + 多条释义', Boolean(wordState && wordState.senses.length === 2
+      && wordState.senses[0].pos === 'adj.' && wordState.senses[0].mean.includes('故意的')
+      && wordState.senses[1].pos === 'v.' && wordState.senses[1].phon === '/dɪˈlɪbəreɪt/'),
+    wordState ? JSON.stringify(wordState.senses) : '');
+  check('每个音标都有中文读法 + 口型/技巧',
+    Boolean(wordState && wordState.symbols.length >= 6 && !wordState.symTitleHidden
+      && wordState.symbols.some((r) => r.s === 'ɪ') && wordState.symbols.every((r) => r.cn && r.tip.length > 4)),
+    wordState ? `符号=${wordState.symbols.map((r) => r.s + '(' + r.cn + ')').join(' ')}` : '');
+
+  // 截图留档
+  try {
+    const shot = await pageCdp.send('Page.captureScreenshot', { format: 'png' });
+    const shotPath = path.join(ROOT, 'docs', 'e2e-word-screenshot.png');
+    fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+    console.log(`  词条卡截图：${shotPath}`);
+  } catch (err) {
+    console.log(`  词条卡截图失败：${err?.message || err}`);
+  }
+
+  // 13) 同一个词切到「整句翻译」：流式译文，布局切回翻译
+  await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    host.shadowRoot.querySelector('[data-act="switch-mode"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+  const switched = await waitFor(
+    async () => {
+      const s2 = await pageCdp.eval(readPanel);
+      return s2 && !s2.body.includes('查词中') && s2.body.includes('【译文】deliberate') ? s2 : null;
+    },
+    { timeout: 8000, interval: 150, label: '切整句' },
+  );
+  check('词条卡可切到整句翻译', Boolean(switched), switched ? `body=${JSON.stringify(switched.body)}` : '(超时)');
+
+  // 关掉面板，回到干净的页面状态
+  await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    host.shadowRoot.querySelector('[data-act="close"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
 
   // 12) 设置页：预填、保存、测试连接（走真实 sendMessage → service worker 链路）
   await swCdp.eval(`chrome.storage.local.set({config: ${JSON.stringify(config)}})`);

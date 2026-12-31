@@ -22,8 +22,22 @@ const TEST_HTML = `<!doctype html>
   <p id="p1">The quick brown fox jumps over the lazy dog near the river bank.</p>
   <p id="p2">Artificial intelligence is transforming how people learn languages.</p>
   <p id="p3">这是一段中文文本，用来测试中译英。</p>
+  <p id="w1">deliberate</p>
 </body>
 </html>`;
+
+function mockWordEntry(word) {
+  return {
+    word,
+    phonetic: { uk: '/dɪˈlɪbərət/', us: '/dɪˈlɪbərət/' },
+    respell: '迪-利-伯-瑞特',
+    respellTip: '重音在“利”',
+    senses: [
+      { pos: 'adj.', phonetic: '', meanings: ['故意的，蓄意的', '从容不迫的'] },
+      { pos: 'v.', phonetic: '/dɪˈlɪbəreɪt/', meanings: ['仔细考虑，深思熟虑'] },
+    ],
+  };
+}
 
 function mockTranslation(text) {
   return `【译文】${text}`.slice(0, 200);
@@ -84,13 +98,16 @@ const server = http.createServer(async (req, res) => {
     const reply = mockTranslation(userText);
 
     if (!body.stream) {
+      // 探测请求回 pong；词条模式（系统提示词要求 JSON 词典）回词条 JSON
+      const sysText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+      const content = /词典|JSON/.test(sysText) ? JSON.stringify(mockWordEntry(userText.trim())) : 'pong';
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           id: 'mock-1',
           object: 'chat.completion',
           model: body.model || 'mock',
-          choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+          choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
         }),
       );
       return;

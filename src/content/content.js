@@ -38,7 +38,7 @@
   const CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; }
-    .lt-bubble[hidden], .lt-panel[hidden] { display: none !important; }
+    [hidden] { display: none !important; }
     .lt-bubble {
       position: fixed; width: 32px; height: 32px; padding: 0;
       display: flex; align-items: center; justify-content: center;
@@ -102,6 +102,28 @@
     }
     .lt-status { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .lt-meta { flex-shrink: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* ---------- 词条卡 ---------- */
+    .lt-word { padding: 10px 12px 4px; max-height: 56vh; overflow: auto; }
+    .lt-word-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    .lt-word-text { font-size: 18px; font-weight: 700; letter-spacing: .01em; }
+    .lt-phon { font-size: 12.5px; color: var(--lt-muted); font-family: ui-monospace, Menlo, monospace; }
+    .lt-phon b { font-weight: 600; color: var(--lt-muted); margin-right: 2px; }
+    .lt-respell { margin-top: 2px; font-size: 12.5px; color: var(--lt-muted); }
+    .lt-senses { margin: 8px 0 2px; }
+    .lt-sense { display: flex; gap: 6px; margin-bottom: 4px; font-size: 13.5px; line-height: 1.55; }
+    .lt-pos { flex-shrink: 0; font-style: italic; color: var(--lt-muted); min-width: 38px; }
+    .lt-sense-phon { flex-shrink: 0; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--lt-muted); }
+    .lt-mean { flex: 1; }
+    .lt-sym-title {
+      margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--lt-border);
+      font-size: 12px; color: var(--lt-muted); font-weight: 600;
+    }
+    .lt-symbols { margin-top: 2px; }
+    .lt-sym-row { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--lt-border); }
+    .lt-sym-row:last-child { border-bottom: none; }
+    .lt-sym { flex-shrink: 0; width: 34px; font-family: ui-monospace, Menlo, monospace; font-size: 15px; font-weight: 600; }
+    .lt-sym-cn { flex-shrink: 0; width: 92px; font-size: 12.5px; font-weight: 600; }
+    .lt-sym-tip { flex: 1; font-size: 12px; color: var(--lt-muted); line-height: 1.5; }
     @media (prefers-color-scheme: dark) {
       .lt-panel {
         --lt-bg: #111827;
@@ -127,6 +149,16 @@
   let panelBody = null;
   let panelFoot = null;
   let panelMeta = null;
+  let wordBox = null;
+  let wordText = null;
+  let phonBox = null;
+  let respellBox = null;
+  let sensesBox = null;
+  let symTitle = null;
+  let symbolsBox = null;
+  let speakSrcBtn = null;
+  let speakDstBtn = null;
+  let switchBtn = null;
 
   let lastRect = null;
   let lastSelectionText = '';
@@ -134,6 +166,8 @@
   let currentText = '';
   let currentTranslation = '';
   let lastAutoTranslatedText = '';
+  let currentMode = 'sentence'; // 'sentence' | 'word'
+  let currentEntry = null;
   let panelAnchor = null; // 用于面板定位的屏幕坐标
   let speechSupported = typeof speechSynthesis !== 'undefined';
 
@@ -170,9 +204,20 @@
           <div class="lt-actions">
             <button class="lt-btn" type="button" data-act="speak-src" title="朗读原文（浏览器语音）">读原文</button>
             <button class="lt-btn" type="button" data-act="speak-dst" title="朗读译文（浏览器语音）">读译文</button>
-            <button class="lt-btn" type="button" data-act="copy" title="复制译文">复制</button>
+            <button class="lt-btn" type="button" data-act="switch-mode" title="换一种方式">整句</button>
+            <button class="lt-btn" type="button" data-act="copy" title="复制结果">复制</button>
             <button class="lt-btn" type="button" data-act="close" title="关闭（Esc）">✕</button>
           </div>
+        </div>
+        <div class="lt-word" hidden>
+          <div class="lt-word-head">
+            <span class="lt-word-text"></span>
+            <span class="lt-phon"></span>
+          </div>
+          <div class="lt-respell"></div>
+          <div class="lt-senses"></div>
+          <div class="lt-sym-title" hidden>音标怎么读（本词用到的）</div>
+          <div class="lt-symbols"></div>
         </div>
         <div class="lt-src"></div>
         <div class="lt-body"></div>
@@ -191,6 +236,16 @@
     panelBody = shadow.querySelector('.lt-body');
     panelFoot = shadow.querySelector('.lt-foot');
     panelMeta = shadow.querySelector('.lt-meta');
+    wordBox = shadow.querySelector('.lt-word');
+    wordText = shadow.querySelector('.lt-word-text');
+    phonBox = shadow.querySelector('.lt-phon');
+    respellBox = shadow.querySelector('.lt-respell');
+    sensesBox = shadow.querySelector('.lt-senses');
+    symTitle = shadow.querySelector('.lt-sym-title');
+    symbolsBox = shadow.querySelector('.lt-symbols');
+    speakSrcBtn = shadow.querySelector('[data-act="speak-src"]');
+    speakDstBtn = shadow.querySelector('[data-act="speak-dst"]');
+    switchBtn = shadow.querySelector('[data-act="switch-mode"]');
 
     bubble.addEventListener('mousedown', (e) => e.preventDefault());
     bubble.addEventListener('click', (e) => {
@@ -211,6 +266,10 @@
       else if (act === 'copy') copyTranslation();
       else if (act === 'speak-src') speakSource();
       else if (act === 'speak-dst') speakTarget();
+      else if (act === 'switch-mode') {
+        const next = currentMode === 'word' ? 'sentence' : 'word';
+        if (currentText) requestTranslation(currentText, panelAnchor || defaultAnchor(), { mode: next });
+      }
     });
   }
 
@@ -328,17 +387,50 @@
 
   /* ------------------------------ 翻译面板 ------------------------------ */
 
-  function openPanel(text, anchor) {
+  /** 本地判断：单选中的能不能当词条查（与 SW 里的规则保持一致，SW 的结果优先） */
+  function guessWordMode(text) {
+    const t = String(text || '').trim();
+    if (!t || t.length > 60) return false;
+    if (/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(t)) return false;
+    if (/[.!?;:,\n]/.test(t)) return false;
+    const words = t.split(/\s+/).filter(Boolean);
+    if (words.length === 0 || words.length > 3) return false;
+    return /^[A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,2}$/.test(t);
+  }
+
+  /** 按模式切换面板布局（词条卡 / 整句译文） */
+  function layoutFor(mode) {
+    currentMode = mode;
+    const isWord = mode === 'word';
+    wordBox.hidden = !isWord;
+    panelSrc.hidden = isWord;
+    panelBody.hidden = isWord;
+    if (isWord) symTitle.hidden = true;
+    panelTitle.textContent = isWord ? '词条' : '翻译';
+    if (speakSrcBtn) speakSrcBtn.textContent = isWord ? '读单词' : '读原文';
+    if (speakDstBtn) speakDstBtn.hidden = isWord;
+    if (switchBtn) switchBtn.textContent = isWord ? '整句' : '词条';
+  }
+
+  function openPanel(text, anchor, mode = 'sentence') {
     ensureUI();
     panelAnchor = anchor;
     panel.hidden = false;
-    panelTitle.textContent = '翻译';
-    panelStatus.textContent = '连接中…';
+    layoutFor(mode);
+    panelStatus.textContent = mode === 'word' ? '查词中…' : '连接中…';
     panelSrc.textContent = text;
     panelBody.textContent = '';
     panelBody.classList.remove('lt-error', 'lt-dark-error');
     panelBody.classList.add('lt-streaming');
     panelMeta.textContent = `${config.model || 'model'} → ${config.targetLang || '中文（简体）'}`;
+    if (mode === 'word') {
+      currentEntry = null;
+      wordText.textContent = text;
+      phonBox.textContent = '';
+      respellBox.textContent = '查词中…';
+      sensesBox.textContent = '';
+      symbolsBox.textContent = '';
+    }
     placePanel(anchor);
     // 内容撑开后可能改变高度，重新收一下边界
     requestAnimationFrame(() => {
@@ -371,13 +463,87 @@
     if (panelStatus) panelStatus.textContent = text;
   }
 
-  function requestTranslation(text, anchor) {
+  /* ------------------------------ 词条卡渲染 ------------------------------ */
+
+  function phonNode(label, value) {
+    const span = document.createElement('span');
+    const b = document.createElement('b');
+    b.textContent = label;
+    span.appendChild(b);
+    span.appendChild(document.createTextNode(value));
+    return span;
+  }
+
+  function renderWordEntry(msg) {
+    const entry = msg.entry || {};
+    currentEntry = entry;
+    layoutFor('word');
+    wordText.textContent = entry.word || currentText;
+
+    phonBox.textContent = '';
+    const uk = entry.phonetic?.uk || '';
+    const us = entry.phonetic?.us || '';
+    if (uk) phonBox.appendChild(phonNode('英', uk));
+    if (us && us !== uk) phonBox.appendChild(phonNode('美', us));
+    else if (us && !uk) phonBox.appendChild(phonNode('美', us));
+
+    const tip = entry.respellTip ? `（${entry.respellTip}）` : '';
+    respellBox.textContent = entry.respell ? `中文拟音：${entry.respell}${tip}` : '';
+
+    sensesBox.textContent = '';
+    for (const sense of entry.senses || []) {
+      const row = document.createElement('div');
+      row.className = 'lt-sense';
+      const pos = document.createElement('span');
+      pos.className = 'lt-pos';
+      pos.textContent = sense.pos || '';
+      row.appendChild(pos);
+      if (sense.phonetic) {
+        const ph = document.createElement('span');
+        ph.className = 'lt-sense-phon';
+        ph.textContent = sense.phonetic;
+        row.appendChild(ph);
+      }
+      const mean = document.createElement('span');
+      mean.className = 'lt-mean';
+      mean.textContent = (sense.meanings || []).join('；');
+      row.appendChild(mean);
+      sensesBox.appendChild(row);
+    }
+
+    symbolsBox.textContent = '';
+    const symbols = Array.isArray(msg.symbols) ? msg.symbols : [];
+    symTitle.hidden = symbols.length === 0;
+    for (const sym of symbols) {
+      const row = document.createElement('div');
+      row.className = 'lt-sym-row';
+      const s1 = document.createElement('span');
+      s1.className = 'lt-sym';
+      s1.textContent = sym.symbol;
+      const s2 = document.createElement('span');
+      s2.className = 'lt-sym-cn';
+      s2.textContent = sym.cn;
+      const s3 = document.createElement('span');
+      s3.className = 'lt-sym-tip';
+      s3.textContent = sym.tip;
+      row.append(s1, s2, s3);
+      symbolsBox.appendChild(row);
+    }
+
+    setStatus('完成');
+    placePanel(panelAnchor);
+    if (config.speakOnTranslate) speakSource();
+  }
+
+  function requestTranslation(text, anchor, opts = {}) {
     ensureUI();
     hideBubble();
     closePanel();
     currentText = text;
     currentTranslation = '';
-    openPanel(text, anchor);
+    const requested = opts.mode || 'auto';
+    const layout = requested === 'auto' ? (guessWordMode(text) ? 'word' : 'sentence') : requested;
+    openPanel(text, anchor, layout);
 
     let port;
     try {
@@ -390,7 +556,13 @@
 
     port.onMessage.addListener((msg) => {
       if (currentPort !== port) return;
-      if (msg?.type === 'chunk') {
+      if (msg?.type === 'word') {
+        renderWordEntry(msg);
+      } else if (msg?.type === 'chunk') {
+        if (currentMode !== 'sentence') {
+          layoutFor('sentence');
+          panelBody.classList.add('lt-streaming');
+        }
         currentTranslation += msg.delta;
         panelBody.textContent = currentTranslation;
         panelBody.scrollTop = panelBody.scrollHeight;
@@ -399,7 +571,8 @@
         currentTranslation = msg.text || currentTranslation;
         panelBody.textContent = currentTranslation;
         panelBody.classList.remove('lt-streaming');
-        setStatus('完成');
+        if (!currentTranslation.trim()) showError('模型返回了空内容');
+        else setStatus('完成');
         placePanel(panelAnchor);
         if (config.speakOnTranslate) speakTarget();
       } else if (msg?.type === 'error') {
@@ -418,6 +591,7 @@
     port.postMessage({
       type: 'translate',
       text,
+      mode: requested,
       targetLang: config.targetLang,
       sourceLang: config.sourceLang || 'auto',
     });
@@ -425,6 +599,12 @@
 
   function showError(message) {
     if (!panelBody) return;
+    // 词条模式下出错：把错误显示在正文区，避免被词条卡挡住
+    if (currentMode === 'word') {
+      wordBox.hidden = true;
+      panelSrc.hidden = false;
+      panelBody.hidden = false;
+    }
     panelBody.classList.remove('lt-streaming');
     panelBody.classList.add('lt-error');
     panelBody.textContent = message || '翻译失败';
@@ -432,8 +612,25 @@
     placePanel(panelAnchor);
   }
 
+  /** 复制：词条模式复制整理好的文本，整句模式复制译文 */
+  function copyText() {
+    if (currentMode === 'word' && currentEntry) {
+      const e = currentEntry;
+      const lines = [e.word || currentText];
+      const uk = e.phonetic?.uk;
+      const us = e.phonetic?.us;
+      if (uk || us) lines.push([uk ? `英 ${uk}` : '', us && us !== uk ? `美 ${us}` : ''].filter(Boolean).join('  '));
+      if (e.respell) lines.push(`中文拟音：${e.respell}${e.respellTip ? `（${e.respellTip}）` : ''}`);
+      for (const sense of e.senses || []) {
+        lines.push(`${sense.pos || ''} ${sense.phonetic || ''} ${(sense.meanings || []).join('；')}`.replace(/\s+/g, ' ').trim());
+      }
+      return lines.join('\n');
+    }
+    return currentTranslation || '';
+  }
+
   function copyTranslation() {
-    const text = currentTranslation || '';
+    const text = copyText();
     if (!text) return;
     const done = () => setStatus('已复制');
     try {
@@ -596,11 +793,12 @@
 
   // 供调试 / 自动化测试使用（挂在隔离世界的 window 上，页面脚本读不到）
   window.__llmTranslator = {
-    translate: (text) => requestTranslation(String(text || '').trim(), defaultAnchor()),
+    translate: (text, mode = 'auto') => requestTranslation(String(text || '').trim(), defaultAnchor(), { mode }),
     speak: (text) => speak(String(text || ''), detectLangTag(text), config.ttsVoiceSource),
     close: () => closePanel(),
     getState: () => ({
       panelOpen: Boolean(panel && !panel.hidden),
+      mode: currentMode,
       panelText: panelBody ? panelBody.textContent : '',
       status: panelStatus ? panelStatus.textContent : '',
       selectionText: lastSelectionText,

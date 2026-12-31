@@ -3,6 +3,7 @@
 划词即译、右键翻译、朗读发音的 Chrome 扩展。**模型可配置，默认 DeepSeek**（任何 OpenAI 兼容接口都能接：OpenAI / 硅基流动 / Ollama / 自建网关）。
 
 - 划词 → 出现「译」小气泡 → 点一下出结果（也可开启「选中即自动翻译」）
+- **查单词自动走词条卡**：音标（英/美）· 整词中文拟音 · 按词性分组的多条释义 · 末尾「音标怎么读」逐符号给出**中文近似 + 发音时嘴巴/牙齿/舌头的位置技巧**；面板里可一键切「整句」翻译
 - 右键 → 「翻译选中文字」/「朗读选中文字」
 - 结果面板：流式输出、**读原文 / 读译文**（浏览器语音）、复制、Esc 关闭
 - 设置页：服务商 / Base URL / 模型名 / API Key / 源语言 / 目标语言 / 提示词 / 温度 / TTS 音色语速，支持「测试连接」和「授权接口域名」
@@ -22,14 +23,18 @@ llm-translator/
 │       ├── config.js             # 配置模型（默认值 / 预设 / 归一化 / 校验 / storage 读写）
 │       ├── prompt.js             # messages 组装、请求体组装
 │       ├── sse.js                # OpenAI 兼容 SSE 增量解析
+│       ├── wordEntry.js          # 词条模式：提示词、JSON 解析、词/句判断
+│       ├── phonetics.js          # 本地音标表（48+ 符号：中文近似 + 口型技巧）
 │       ├── errors.js             # 面向用户的错误文案
 │       └── ui.css                # 设置页 / 弹窗共用样式
 ├── scripts/
 │   ├── make_icons.py             # 生成图标
 │   ├── mock-llm-server.mjs       # 本地假 LLM 服务（离线验证，不烧 token）
 │   └── e2e-test.mjs              # 真浏览器端到端自测（CDP 驱动）
-├── tests/shared.test.mjs         # node:test 单测（19 条）
-└── docs/e2e-screenshot.png       # 最近一次 e2e 的面板截图
+├── tests/shared.test.mjs         # 单元测试：配置/提示词/SSE/错误文案
+├── tests/word.test.mjs           # 单元测试：音标表/词条解析/词句判断
+└── docs/e2e-screenshot.png       # 最近一次 e2e 的面板截图（整句）
+    docs/e2e-word-screenshot.png  # 词条卡截图
 ```
 
 ## 安装（开发者模式加载）
@@ -47,7 +52,8 @@ llm-translator/
 
 | 操作 | 效果 |
 |---|---|
-| 选中文字 → 点「译」 | 流式出译文 |
+| 选中**单词/短语** → 点「译」 | 词条卡：音标 + 中文拟音 + 词性释义 + 音标怎么读 |
+| 选中整句 → 点「译」 | 流式出译文 |
 | 选中文字 → 右键 → 翻译选中文字 | 同上，不依赖气泡 |
 | 选中文字 → 右键 → 朗读选中文字 | 直接朗读，用系统语音读原文 |
 | 面板里「读原文 / 读译文」 | 原文按检测出的语言读，译文按目标语言读 |
@@ -77,13 +83,13 @@ llm-translator/
 ## 开发与验证
 
 ```bash
-npm test                 # 19 条单测（配置归一化、提示词组装、SSE 解析、错误文案）
+npm test                 # 32 条单测（配置归一化、提示词组装、SSE 解析、错误文案、音标表、词条解析、词/句判断）
 npm run mock-llm         # 起本地假 LLM 服务 127.0.0.1:8787（可选）
-npm run e2e              # 真浏览器端到端自测（15 项检查，自动起 mock 服务 + 临时 profile）
+npm run e2e              # 真浏览器端到端自测（21 项检查，自动起 mock 服务 + 临时 profile）
 npm run icons            # 重新生成图标
 ```
 
-`scripts/e2e-test.mjs` 做的事：复制一份扩展 → 起假 LLM → 启动 Chrome 加载扩展 → 写入配置 → 模拟划词 → 检查气泡 → 点击翻译 → 断言流式增长 / 按钮可见 / 错误态 / 右键消息链路 / 关闭 → 打设置页和弹窗页断言 → 截图到 `docs/e2e-screenshot.png`。全程不消耗真实 API 额度。
+`scripts/e2e-test.mjs` 做的事：复制一份扩展 → 起假 LLM → 启动 Chrome 加载扩展 → 写入配置 → 模拟划词 → 检查气泡 → 点击翻译 → 断言流式增长 / 按钮可见 / 错误态 / 右键消息链路 / 关闭 → **选单词断言词条卡**（音标/拟音/词性释义/音标读法/切整句）→ 打设置页和弹窗页断言 → 两张截图。全程不消耗真实 API 额度。
 
 注意：**品牌版 Chrome 从 137 起不再支持 `--load-extension`**，所以 e2e 脚本会自动去找 Chrome for Testing / Chromium（本机 Playwright 缓存里有）。找不到时用 `CHROME_PATH=/path/to/chrome npm run e2e` 指定；`HEADFUL=1` 可见界面运行。
 
@@ -94,6 +100,7 @@ npm run icons            # 重新生成图标
 - **状态全在 storage**：MV3 的 service worker 30 秒空闲会被回收，不要在内存里存配置。内容脚本用 `chrome.storage.onChanged` 实时跟随设置页修改。
 - **UI 在 Shadow DOM 里**：宿主 `#llm-translator-host` 挂在 `<html>` 下，样式不会被网页污染。注意 `[hidden]` 必须显式写 `display: none !important`，否则会被 `.lt-panel{display:flex}` 覆盖。
 - **权限**：`host_permissions` 只预授权了 `https://api.deepseek.com/*`；其它域名走 `optional_host_permissions` + 设置页「授权接口域名」按钮（`chrome.permissions.request` 必须在用户点击手势里调用）。
+- **词条模式**（`src/shared/wordEntry.js` + `phonetics.js`）：选中 1–3 个英文词、无句末标点 → 自动走词条；请求是**非流式** JSON（`stream:false`），模型返回 `{word, phonetic:{uk,us}, respell, respellTip, senses:[{pos,phonetic,meanings}]}`；**每个音标符号的中文近似 + 口型技巧来自本地 `IPA_TABLE`**（不让模型现编，保证稳定），符号表由 `describeSymbols()` 从英/美/各词性音标里提取去重；整句仍走原来的流式翻译，面板里 `switch-mode` 按钮可互切。
 
 ## 已知限制 / 后续可做
 

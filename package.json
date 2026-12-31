@@ -1,6 +1,6 @@
 {
   "name": "llm-translator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Chrome 划词/右键翻译扩展，LLM 可配置（默认 DeepSeek），支持朗读",
   "type": "module",
