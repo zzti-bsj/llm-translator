@@ -587,8 +587,10 @@ async function main() {
         mean: row.querySelector('.lt-mean').textContent,
         meanings: Array.from(row.querySelectorAll('.lt-meaning')).map((n) => n.textContent),
       })),
-      symTitle: q('.lt-sym-title').textContent,
+      symTitle: q('.lt-sym-title').textContent.trim(),
       symTitleHidden: q('.lt-sym-title').hidden,
+      symExpanded: q('.lt-sym-title').getAttribute('aria-expanded'),
+      symbolsHidden: q('.lt-symbols').hidden,
       symbols: Array.from(sr.querySelectorAll('.lt-sym-row')).map((row) => ({
         s: row.querySelector('.lt-sym').textContent,
         cn: row.querySelector('.lt-sym-cn').textContent,
@@ -623,6 +625,9 @@ async function main() {
     Boolean(wordState && wordState.symbols.length >= 6 && !wordState.symTitleHidden
       && wordState.symbols.some((r) => r.s === 'ɪ') && wordState.symbols.every((r) => r.cn && r.tip.length > 4)),
     wordState ? `符号=${wordState.symbols.map((r) => r.s + '(' + r.cn + ')').join(' ')}` : '');
+  check('「音标怎么读」默认折叠（按钮在，列表隐藏）',
+    Boolean(wordState && !wordState.symTitleHidden && wordState.symbolsHidden === true && wordState.symExpanded === 'false'),
+    wordState ? `titleHidden=${wordState.symTitleHidden} symbolsHidden=${wordState.symbolsHidden} expanded=${wordState.symExpanded}` : '');
 
   // 截图留档
   try {
@@ -633,6 +638,49 @@ async function main() {
   } catch (err) {
     console.log(`  词条卡截图失败：${err?.message || err}`);
   }
+
+  // 折叠交互：点标题展开 → 再点收起
+  await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    const btn = host.shadowRoot.querySelector('.lt-sym-title');
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+  const expandedState = await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    const sr = host.shadowRoot;
+    const box = sr.querySelector('.lt-symbols');
+    const firstRow = box.querySelector('.lt-sym-row');
+    return JSON.stringify({
+      hidden: box.hidden,
+      display: getComputedStyle(box).display,
+      rows: box.querySelectorAll('.lt-sym-row').length,
+      rowVisible: Boolean(firstRow && firstRow.getBoundingClientRect().height > 0),
+      expanded: sr.querySelector('.lt-sym-title').getAttribute('aria-expanded'),
+    });
+  })()`);
+  const exp = JSON.parse(expandedState);
+  check('点标题展开，音标列表可见', exp.hidden === false && exp.display !== 'none' && exp.rowVisible && exp.expanded === 'true' && exp.rows >= 6,
+    expandedState);
+
+  try {
+    const shot = await pageCdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(ROOT, 'docs', 'e2e-word-expanded-screenshot.png'), Buffer.from(shot.data, 'base64'));
+  } catch {
+    /* 截图失败不影响断言 */
+  }
+
+  await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    host.shadowRoot.querySelector('.lt-sym-title').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    return true;
+  })()`);
+  const collapsedAgain = await pageCdp.eval(`(() => {
+    const host = document.getElementById('llm-translator-host');
+    const sr = host.shadowRoot;
+    return JSON.stringify({ hidden: sr.querySelector('.lt-symbols').hidden, expanded: sr.querySelector('.lt-sym-title').getAttribute('aria-expanded') });
+  })()`);
+  check('再点一次收起', /"hidden":true/.test(collapsedAgain) && /"expanded":"false"/.test(collapsedAgain), collapsedAgain);
 
   // 13) 同一个词切到「整句翻译」：流式译文，布局切回翻译
   await pageCdp.eval(`(() => {

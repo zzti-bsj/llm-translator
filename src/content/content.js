@@ -120,9 +120,15 @@
     .lt-meaning + .lt-meaning { color: var(--lt-muted); }
     /* 音标小抄也是辅助信息：整块降一档，全用次要色、不加粗 */
     .lt-sym-title {
-      margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--lt-border);
+      display: flex; align-items: center; gap: 5px; width: 100%;
+      margin-top: 10px; padding: 7px 0 0; border: none; border-top: 1px dashed var(--lt-border);
+      background: transparent; text-align: left; cursor: pointer;
       font-size: 11px; color: var(--lt-muted); font-weight: 400; opacity: .7; letter-spacing: .02em;
+      font-family: inherit;
     }
+    .lt-sym-title:hover { opacity: 1; }
+    .lt-sym-caret { display: inline-block; transition: transform .12s ease; font-size: 10px; }
+    .lt-sym-title[aria-expanded="true"] .lt-sym-caret { transform: rotate(90deg); }
     .lt-symbols { margin-top: 2px; opacity: .68; }
     .lt-sym-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--lt-border); }
     .lt-sym-row:last-child { border-bottom: none; }
@@ -224,8 +230,11 @@
           </div>
           <div class="lt-respell"></div>
           <div class="lt-senses"></div>
-          <div class="lt-sym-title" hidden>音标怎么读（本词用到的）</div>
-          <div class="lt-symbols"></div>
+          <button class="lt-sym-title" type="button" data-act="toggle-symbols" hidden aria-expanded="false">
+            <span class="lt-sym-caret">▸</span>
+            <span>音标怎么读（本词用到）</span>
+          </button>
+          <div class="lt-symbols" hidden></div>
         </div>
         <div class="lt-src"></div>
         <div class="lt-body"></div>
@@ -274,6 +283,10 @@
       else if (act === 'copy') copyTranslation();
       else if (act === 'speak-src') speakSource();
       else if (act === 'speak-dst') speakTarget();
+      else if (act === 'toggle-symbols') {
+        setSymbolsExpanded(symTitle.getAttribute('aria-expanded') !== 'true');
+        placePanel(panelAnchor);
+      }
       else if (act === 'switch-mode') {
         const next = currentMode === 'word' ? 'sentence' : 'word';
         if (currentText) requestTranslation(currentText, panelAnchor || defaultAnchor(), { mode: next });
@@ -520,6 +533,12 @@
     return span;
   }
 
+  function setSymbolsExpanded(expanded) {
+    if (!symTitle || !symbolsBox) return;
+    symTitle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    symbolsBox.hidden = !expanded;
+  }
+
   function renderWordEntry(msg) {
     const entry = msg.entry || {};
     currentEntry = entry;
@@ -565,6 +584,7 @@
     symbolsBox.textContent = '';
     const symbols = Array.isArray(msg.symbols) ? msg.symbols : [];
     symTitle.hidden = symbols.length === 0;
+    setSymbolsExpanded(false); // 每次出词条都先折叠，需要时再点开
     for (const sym of symbols) {
       const row = document.createElement('div');
       row.className = 'lt-sym-row';
